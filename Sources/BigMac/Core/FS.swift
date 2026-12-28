@@ -1,8 +1,16 @@
 import Foundation
+import Darwin
 
 /// Filesystem helpers shared by the scanners. Everything here is read-only except `trash`.
 enum FS {
     static let home = FileManager.default.homeDirectoryForCurrentUser
+
+    /// Nanosecond metadata stamp also notices atomic replacement and permission changes.
+    static func stamp(_ url: URL) -> String? {
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else { return nil }
+        return "\(st.st_dev):\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec):\(st.st_ctimespec.tv_sec):\(st.st_ctimespec.tv_nsec)"
+    }
 
     /// Paths we never touch, no matter what a scanner or the user selects.
     private static let protectedPrefixes = [
@@ -37,26 +45,61 @@ enum FS {
         return parentIsReal(url)
     }
 
-    final class ErrorFlag: @unchecked Sendable { var hit = false }
-
     /// Allocated size on disk, plus whether any part of the tree was unreadable.
     static func allocatedSize(of url: URL) -> (bytes: Int64, denied: Bool) {
-        let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isDirectoryKey, .isSymbolicLinkKey]
-        guard let values = try? url.resourceValues(forKeys: keys) else { return (0, true) }
-        if values.isSymbolicLink == true { return (0, false) }
-        if values.isDirectory != true { return (Int64(values.totalFileAllocatedSize ?? 0), false) }
+        let result = sizeAndLastWrite(of: url, maxEntriesForDate: 0)
+        return (result.bytes, result.denied)
+    }
 
-        let flag = ErrorFlag()
-        var total: Int64 = 0
-        let enumerator = FileManager.default.enumerator(
-            at: url, includingPropertiesForKeys: Array(keys), options: [],
-            errorHandler: { _, _ in flag.hit = true; return true })
-        while let child = enumerator?.nextObject() as? URL {
-            if let v = try? child.resourceValues(forKeys: keys), v.isSymbolicLink != true {
-                total += Int64(v.totalFileAllocatedSize ?? 0)
-            }
+    /// Physical allocation (including directory blocks), never logical length or symlink targets.
+    /// Date sampling is bounded independently of sizing: the complete tree still contributes bytes.
+    static func sizeAndLastWrite(of url: URL, maxEntriesForDate: Int = 50_000) -> (bytes: Int64, lastWrite: Date?, denied: Bool) {
+        guard !ScanWork.isCancelled else { return (0, nil, false) }
+        var root = stat()
+        guard lstat(url.path, &root) == 0 else { return (0, nil, true) }
+        guard root.st_mode & S_IFMT != S_IFLNK else { return (0, nil, false) }
+        func modified(_ st: stat) -> Date {
+            Date(timeIntervalSince1970: Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9)
         }
-        return (total, flag.hit)
+        var newest: Date? = modified(root)
+        guard root.st_mode & S_IFMT == S_IFDIR else {
+            return (Int64(root.st_blocks) * 512, newest, access(url.path, R_OK) != 0)
+        }
+        var bytes: Int64 = 0, seen = 0
+        let denied = walk(url) { entry, _ in
+            let e = entry.pointee
+            if [FTS_DP, FTS_SL, FTS_SLNONE, FTS_DNR, FTS_ERR, FTS_NS].contains(Int32(e.fts_info)) { return }
+            guard let st = e.fts_statp?.pointee else { return }
+            bytes += Int64(st.st_blocks) * 512
+            if seen < maxEntriesForDate {
+                let date = modified(st)
+                if date > (newest ?? .distantPast) { newest = date }
+            }
+            seen += 1
+        }
+        return (bytes, newest, denied)
+    }
+
+    /// Callbacks must not retain the entry: fts owns its lifetime. No process-wide chdir, no link following.
+    @discardableResult
+    static func walk(_ url: URL, visit: (UnsafeMutablePointer<FTSENT>, UnsafeMutablePointer<FTS>) -> Void) -> Bool {
+        guard !ScanWork.isCancelled else { return false }
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else { return true }
+        guard st.st_mode & S_IFMT != S_IFLNK else { return false }
+        guard let path = strdup(url.path) else { return true }
+        defer { free(path) }
+        var paths: [UnsafeMutablePointer<CChar>?] = [path, nil]
+        guard let tree = paths.withUnsafeMutableBufferPointer({ fts_open($0.baseAddress!, FTS_PHYSICAL | FTS_NOCHDIR, nil) }) else { return true }
+        defer { fts_close(tree) }
+        var denied = false
+        while !ScanWork.isCancelled {
+            errno = 0
+            guard let entry = fts_read(tree) else { if errno != 0 { denied = true }; break }
+            if [FTS_DNR, FTS_ERR, FTS_NS].contains(Int32(entry.pointee.fts_info)) { denied = true }
+            visit(entry, tree)
+        }
+        return denied
     }
 
     /// Direct children, or nil if the directory exists but can't be read (usually missing Full Disk Access).
@@ -111,5 +154,14 @@ enum FS {
 }
 
 extension Int64 {
-    var bytes: String { ByteCountFormatter.string(fromByteCount: self, countStyle: .file) }
+    var bytes: String { ByteFormats.shared.file(self) }
+}
+
+/// Foundation formatters are mutable: serialize their reuse across scan workers and the UI.
+final class ByteFormats: @unchecked Sendable {
+    static let shared = ByteFormats()
+    private let lock = NSLock()
+    private let formatter = ByteCountFormatter()
+    private init() { formatter.countStyle = .file }
+    func file(_ bytes: Int64) -> String { lock.withLock { formatter.string(fromByteCount: bytes) } }
 }

@@ -23,20 +23,38 @@ struct AppInfo: Identifiable, Sendable {
 }
 
 enum AppScanner {
-    static func scan() -> [AppInfo] {
-        let roots = [URL(filePath: "/Applications"), FS.home.appending(path: "Applications")]
+    typealias Progress = @Sendable (Int, Int) -> Void
+    typealias Scan = @Sendable (@escaping Progress) -> [AppInfo]
+    static let roots = [URL(filePath: "/Applications"), FS.home.appending(path: "Applications")]
+
+    static func installedBundleIDs(in roots: [URL] = roots) -> Set<String> {
+        Set(discover(in: roots).compactMap { Bundle(url: $0)?.bundleIdentifier })
+    }
+
+    static func discover(in roots: [URL] = roots) -> [URL] {
         var bundles: [URL] = []
-        for root in roots {
+        for root in roots where FS.isRealDirectory(root) && !ScanWork.isCancelled {
             for kid in FS.children(of: root) ?? [] {
+                guard !ScanWork.isCancelled, FS.isRealDirectory(kid) else { continue }
                 if kid.pathExtension == "app" {
                     bundles.append(kid)
                 } else if (try? kid.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
                     // One level of folders, e.g. /Applications/Utilities or vendor folders.
-                    bundles += (FS.children(of: kid) ?? []).filter { $0.pathExtension == "app" }
+                    bundles += (FS.children(of: kid) ?? []).filter { $0.pathExtension == "app" && FS.isRealDirectory($0) }
                 }
             }
         }
-        return bundles.map(info).sorted { $0.size > $1.size }
+        return Array(Set(bundles)).sorted { $0.path < $1.path }
+    }
+
+    static func scan(progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }) -> [AppInfo] {
+        let bundles = discover()
+        let completed = ScanCounter()
+        return ScanWork.map(bundles, workers: 6) { url in
+            let app = info(url)
+            progress(completed.increment(), bundles.count)
+            return app
+        }.sorted { $0.size > $1.size }
     }
 
     private static func info(_ url: URL) -> AppInfo {

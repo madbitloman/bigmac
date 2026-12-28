@@ -34,6 +34,7 @@ struct BigMacApp: App {
     @State private var audit = AuditModel()
     @State private var stats = SystemStats()
     @State private var adBlock = AdBlockModel()
+    @State private var navigation = AppNavigation()
 
     var body: some Scene {
         Window("BigMac", id: "main") {
@@ -62,6 +63,7 @@ struct BigMacApp: App {
 
     private func models<V: View>(_ view: V) -> some View {
         view
+            .environment(navigation)
             .environment(jev)
             .environment(junk)
             .environment(duplicates)

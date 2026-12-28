@@ -1,5 +1,9 @@
 import SwiftUI
 
+@MainActor @Observable final class AppNavigation {
+    var selectedPane: Pane? = .overview
+}
+
 enum Pane: String, CaseIterable, Identifiable {
     case overview = "Overview"
     case clean = "Clean"
@@ -10,6 +14,17 @@ enum Pane: String, CaseIterable, Identifiable {
     case audit = "Security"
 
     var id: String { rawValue }
+    var tint: Color {
+        switch self {
+        case .overview: Palette.ssd
+        case .clean: Palette.free
+        case .duplicates: Palette.user
+        case .apps: Palette.ram
+        case .adBlock: Palette.cpu
+        case .network: Theme.blue
+        case .audit: Theme.red
+        }
+    }
     /// The sidebar's narrower name.
     var shortTitle: String { self == .adBlock ? "Ads & Pop-ups" : rawValue }
     var symbol: String {
@@ -53,17 +68,19 @@ struct PaneCommands: Commands {
 }
 
 struct ContentView: View {
-    @State private var pane: Pane?
+    @Environment(AppNavigation.self) private var navigation
+    private let initial: Pane
 
-    init(initial: Pane = .overview) { _pane = State(initialValue: initial) }
+    init(initial: Pane = .overview) { self.initial = initial }
 
     var body: some View {
+        @Bindable var navigation = navigation
         NavigationSplitView {
-            Sidebar(pane: $pane)
+            Sidebar(pane: $navigation.selectedPane)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
         } detail: {
-            switch pane ?? .overview {
-            case .overview: OverviewView { pane = $0 }
+            switch navigation.selectedPane ?? .overview {
+            case .overview: OverviewView { navigation.selectedPane = $0 }
             case .clean: CleanView()
             case .duplicates: DuplicatesView()
             case .apps: AppsView()
@@ -72,7 +89,8 @@ struct ContentView: View {
             case .audit: AuditView()
             }
         }
-        .focusedSceneValue(\.pane, $pane)
+        .focusedSceneValue(\.pane, $navigation.selectedPane)
+        .onAppear { if initial != .overview { navigation.selectedPane = initial } }
     }
 }
 
@@ -106,10 +124,25 @@ private struct Sidebar: View {
     }
 
     private func item(_ p: Pane) -> some View {
-        Label(p.shortTitle, systemImage: p.symbol)
+        HStack(spacing: 9) {
+            Image(systemName: p.symbol).symbolRenderingMode(.hierarchical)
+                .foregroundStyle(p.tint).frame(width: 20)
+            Text(p.shortTitle)
+            if scanning(p) { Spacer(minLength: 0); ProgressView().controlSize(.mini).accessibilityLabel("Scanning") }
+        }
             .font(.body)
             .badge(badge(p))
             .tag(p)
+    }
+
+    private func scanning(_ p: Pane) -> Bool {
+        switch p {
+        case .clean: junk.scanning
+        case .duplicates: duplicates.scanning
+        case .apps: apps.scanning
+        case .audit: audit.scanning
+        default: false
+        }
     }
 
     /// Live counters, shown as sidebar badges like Mail's unread counts.
@@ -122,7 +155,8 @@ private struct Sidebar: View {
         case .apps where !apps.apps.isEmpty:
             return Text("\(apps.apps.filter { $0.isUnused(days: apps.unusedDays) }.count) unused")
         case .adBlock where adBlock.safariBlocking || adBlock.hosts.installed:
-            return Text("on").foregroundStyle(Theme.green)
+            let partly = adBlock.safariBlocking && (adBlock.blockerEnabled != true || adBlock.webExtensionEnabled != true)
+            return Text(partly ? "partly" : "on").foregroundStyle(partly ? Theme.orange : Theme.green)
         case .network where network.running:
             return Text("live").foregroundStyle(Theme.green)
         case .audit where !audit.report.observations.isEmpty:

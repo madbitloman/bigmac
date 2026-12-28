@@ -8,22 +8,33 @@ struct MenuBarPanel: View {
     @Environment(NetworkModel.self) private var network
     @Environment(AuditModel.self) private var audit
     @Environment(SystemStats.self) private var stats
+    @Environment(AppNavigation.self) private var navigation
+    @Environment(AdBlockModel.self) private var adBlock
     @Environment(\.openWindow) private var openWindow
+    @State private var showDetails = false
 
     var body: some View {
-        VStack(spacing: 10) {
-            header
-            SummaryCard()
-            MemoryCard()
-            DiskCard()
-            actionsCard
-            footer
+        Group {
+            if showDetails { ScrollView { panelContent }.frame(maxHeight: 780) }
+            else { panelContent }
         }
-        .padding(12)
         .frame(width: 400)
         .environment(\.cardStyle, .panel)
         .onAppear { stats.start() }
         .onDisappear { stats.stop() }
+    }
+
+    private var panelContent: some View {
+        VStack(spacing: 10) {
+            header
+            SummaryCard()
+            actionsCard
+            DisclosureGroup("Memory & Storage", isExpanded: $showDetails) {
+                VStack(spacing: 10) { MemoryCard(); DiskCard() }.padding(.top, 8)
+            }.font(Theme.small).padding(.horizontal, 4)
+            footer
+        }
+        .padding(12)
     }
 
     // MARK: Header
@@ -47,13 +58,16 @@ struct MenuBarPanel: View {
     private var actionsCard: some View {
         Card(nil) {
             VStack(spacing: 2) {
-                row("Security", "shield.lefthalf.filled", auditSummary, busy: audit.busy, action: "Run") { Task { await audit.run() } }
-                row("Clean", "sparkles", junkSummary, busy: junk.busy, action: "Scan") { Task { await junk.scan() } }
-                row("Network", "point.3.connected.trianglepath.dotted", networkSummary, busy: network.mode == .snapshot,
+                row(.audit, auditSummary, busy: audit.busy, action: "Run") { Task { await audit.run() } }
+                row(.clean, junkSummary, busy: junk.busy, action: "Scan") { Task { await junk.scan() } }
+                if adBlock.included {
+                    row(.adBlock, adBlockSummary, busy: false, action: "Open") { openMain(.adBlock) }
+                }
+                row(.network, networkSummary, busy: network.mode == .snapshot,
                     action: network.running ? "Stop" : "Snapshot") {
                     if network.running { network.stop() } else { Task { await network.refresh() } }
                 }
-                row("Duplicates", "square.on.square",
+                row(.duplicates,
                     duplicates.groups.isEmpty ? ("Not scanned", Theme.tertiary) : ("\(duplicates.wasted.bytes) reclaimable", Theme.secondary),
                     busy: duplicates.busy, action: "Scan") { Task { await duplicates.scan() } }
             }
@@ -90,24 +104,33 @@ struct MenuBarPanel: View {
                 flagged > 0 ? Theme.orange : Theme.secondary)
     }
 
-    private func row(_ title: String, _ symbol: String, _ summary: (String, Color), busy: Bool,
+    private var adBlockSummary: (String, Color) {
+        if adBlock.isEnabled && adBlock.blockerEnabled == true && adBlock.webExtensionEnabled == true {
+            return ("On · \(adBlock.blockedPopups.formatted()) pop-ups stopped", Theme.green)
+        }
+        if adBlock.isEnabled && (adBlock.blockerEnabled == true || adBlock.webExtensionEnabled == true) { return ("Partly on", Theme.orange) }
+        return ("Off", Theme.secondary)
+    }
+
+    private func row(_ pane: Pane, _ summary: (String, Color), busy: Bool,
                      action: String, perform: @escaping () -> Void) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol).font(.system(size: 16)).foregroundStyle(summary.1 == Theme.tertiary ? Theme.secondary : summary.1)
+        Row {
+            Image(systemName: pane.symbol).font(.system(size: 16)).foregroundStyle(pane.tint)
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.text)
+                Text(pane == .adBlock ? "Ad Blocking" : pane.rawValue).font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.text)
                 Text(summary.0).font(Font.system(size: 13)).foregroundStyle(summary.1).lineLimit(1)
             }
             Spacer(minLength: 8)
             if busy { ProgressView().controlSize(.small) } else { Button(action: perform) { ActionLabel(action) }.buttonStyle(.ghost) }
         }
-        .frame(height: 50)
+        .frame(height: 44)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { openMain() }
+        .onTapGesture { openMain(pane) }
     }
 
-    private func openMain() {
+    private func openMain(_ pane: Pane? = nil) {
+        if let pane { navigation.selectedPane = pane }
         NSApp.setActivationPolicy(.regular)
         openWindow(id: "main")
         NSApp.activate(ignoringOtherApps: true)

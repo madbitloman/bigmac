@@ -63,18 +63,25 @@ enum Demo {
         ]
         apps.status = "\(apps.apps.count) apps · \(apps.apps.filter { $0.isUnused(days: apps.unusedDays) }.count) unused for 90+ days"
 
-        func row(_ pid: Int32, _ cmd: String, _ exe: String, _ remote: String, _ signer: Signer, _ signals: [RiskSignal]) -> ConnectionRow {
-            ConnectionRow(connection: Connection(pid: pid, command: cmd, proto: "TCP", local: "192.168.1.20:5\(pid)", remote: remote, state: "ESTABLISHED"),
-                          exePath: exe, signer: signer, signals: signals, firstSeen: Date())
+        func row(_ pid: Int32, _ cmd: String, _ exe: String, _ remote: String, _ signer: Signer, _ signals: [RiskSignal],
+                 hostname: String? = nil, listening: Bool = false) -> ConnectionRow {
+            ConnectionRow(connection: Connection(pid: pid, command: cmd, proto: "TCP",
+                                                 local: listening ? "0.0.0.0:\(remote)" : "192.168.1.20:5\(pid)",
+                                                 remote: listening ? "*:\(remote)" : remote,
+                                                 state: listening ? "LISTEN" : "ESTABLISHED", isListening: listening),
+                          exePath: exe, signer: signer, signals: signals, firstSeen: Date(), hostname: hostname)
         }
+        network.posture = TrafficFilter.FirewallPosture(firewallEnabled: true, stealthMode: true, blockAllIncoming: false,
+                                                        pfEnabled: true, blockedIPs: ["203.0.113.9"], scrubEnabled: true)
         network.rows = [
             row(812, "syncd", home.appending(path: ".cache/syncd/syncd").path, "203.0.113.45:8443", .adhoc, [.adhoc, .hiddenLocation, .unusualPort]),
-            row(640, "Notely", "/Applications/Notely.app/Contents/MacOS/Notely", "198.51.100.12:443", .developer(team: "EXAMPLE01"), []),
-            row(533, "Sketchpad", "/Applications/Sketchpad.app/Contents/MacOS/Sketchpad", "[2001:db8::17]:443", .developer(team: "EXAMPLE02"), []),
-            row(301, "curl", "/usr/bin/curl", "198.51.100.80:443", .apple, []),
+            row(812, "syncd", home.appending(path: ".cache/syncd/syncd").path, "9443", .adhoc, [.adhoc, .hiddenLocation, .exposedListener], listening: true),
+            row(640, "Notely", "/Applications/Notely.app/Contents/MacOS/Notely", "198.51.100.12:443", .developer(team: "EXAMPLE01"), [], hostname: "sync.notely.example"),
+            row(533, "Sketchpad", "/Applications/Sketchpad.app/Contents/MacOS/Sketchpad", "[2001:db8::17]:443", .developer(team: "EXAMPLE02"), [], hostname: "cdn.sketchpad.example"),
+            row(301, "curl", "/usr/bin/curl", "198.51.100.80:443", .apple, [], hostname: "releases.example.org"),
             row(118, "mDNSResponder", "/usr/sbin/mDNSResponder", "203.0.113.53:53", .apple, []),
         ]
-        network.status = "\(network.rows.count) connections · 1 flagged"
+        network.status = "5 outbound · 1 listening · 5 processes · 2 flagged"
 
         let agents = lib("LaunchAgents")
         audit.report.observations = [

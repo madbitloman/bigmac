@@ -46,6 +46,9 @@ struct AdBlockView: View {
                             tint: Theme.blue, actionTitle: "OK") { model.dismissLayoutNotice() }
                 }
                 overview
+                if model.linkedToSafari && model.isEnabled && (model.blockerEnabled != true || model.webExtensionEnabled != true) {
+                    safariSetup
+                }
                 categories
                 allowed
                 SectionHeader("Browsers").id("browsers")
@@ -92,6 +95,18 @@ struct AdBlockView: View {
     }
 
     // MARK: Cards
+
+    private var safariSetup: some View {
+        Card("Finish Safari Setup", symbol: "safari") {
+            Text("You're almost ready. Turn on both extensions in Safari to block ads and unwanted pop-ups.")
+                .font(Theme.body).foregroundStyle(Theme.secondary)
+            Label("Ad & tracker blocking", systemImage: model.blockerEnabled == true ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(model.blockerEnabled == true ? Theme.green : Theme.secondary)
+            Label("Pop-up & YouTube blocking", systemImage: model.webExtensionEnabled == true ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(model.webExtensionEnabled == true ? Theme.green : Theme.secondary)
+            Button("Open Safari Extensions Settings", action: model.openSafariExtensions).buttonStyle(.primary)
+        }
+    }
 
     /// The headline numbers, like the top of a stats card.
     private var overview: some View {

@@ -69,11 +69,12 @@ enum Activity: Equatable {
 
 @MainActor @Observable
 final class JunkModel {
-    var results: [JunkCategory: CategoryResult] = [:]
-    var selected: Set<URL> = []
+    var results: [JunkCategory: CategoryResult] = [:] { didSet { rebuildTotals() } }
+    var selected: Set<URL> = [] { didSet { selectedBytes = selected.reduce(0) { $0 + (sizes[$1] ?? 0) } } }
     var jev: [URL: JevJudgments.Verdict] = [:]
     private(set) var activity = Activity.idle
     var status = ""
+    var lastCleanedSummary: String?
 
     var scanning: Bool { activity == .scanning }
     var busy: Bool { activity != .idle }
@@ -84,37 +85,118 @@ final class JunkModel {
         return true
     }
 
-    var allItems: [JunkItem] { JunkCategory.allCases.flatMap { results[$0]?.items ?? [] } }
-    var selectedBytes: Int64 { allItems.filter { selected.contains($0.url) }.reduce(0) { $0 + $1.size } }
+    private(set) var allItems: [JunkItem] = []
+    private(set) var totalBytes: Int64 = 0
+    private(set) var selectedBytes: Int64 = 0
+    var itemCount: Int { allItems.count }
+    private var sizes: [URL: Int64] = [:]
+    private(set) var completedCategories = 0
+    let totalCategories = JunkCategory.allCases.count
+    private(set) var currentCategory: JunkCategory?
+    private var scanTask: Task<Void, Never>?
+    private var scanToken: ScanCancellation?
+    private var scanID = UUID()
+
+    private func rebuildTotals() {
+        allItems = JunkCategory.allCases.flatMap { results[$0]?.items ?? [] }
+        totalBytes = allItems.reduce(0) { $0 + $1.size }
+        sizes = Dictionary(allItems.map { ($0.url, $0.size) }, uniquingKeysWith: max)
+        selectedBytes = selected.reduce(0) { $0 + (sizes[$1] ?? 0) }
+    }
     var anyDenied: Bool { results.values.contains { $0.denied } }
 
-    func scan() async {
+    func scan(using scanner: @escaping @Sendable (JunkCategory) -> CategoryResult = { JunkScanner.scan($0) }) async {
         guard begin(.scanning) else { return }
-        defer { activity = .idle }
+        let id = UUID(), token = ScanCancellation()
+        scanID = id
+        scanToken = token
         selected = []
         jev = [:]
         results = [:]
-        for category in JunkCategory.allCases {
-            status = "Scanning \(category.title.lowercased())…"
-            results[category] = await Task.detached { JunkScanner.scan(category) }.value
-        }
-        dropOverlaps()
-        status = "Found \(allItems.reduce(0) { $0 + $1.size }.bytes) in \(allItems.count) items"
-    }
-
-    /// An item can show up in two categories (e.g. CocoaPods cache, or an old *and* large download);
-    /// keep only its first listing, and drop anything nested inside an item already listed.
-    private func dropOverlaps() {
-        var listed: [String] = []
-        for category in JunkCategory.allCases {
-            results[category]?.items.removeAll { item in
-                if item.docker != nil { return false }
-                let path = FS.key(item.url)
-                if listed.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { return true }
-                listed.append(path)
-                return false
+        completedCategories = 0
+        currentCategory = nil
+        status = "Scanning 0 of \(totalCategories) categories…"
+        let task = Task.detached {
+            await ScanWork.$cancellation.withValue(token) {
+                _ = await ScanWork.asyncMap(JunkCategory.allCases, workers: 4) { category in
+                    let result = scanner(category)
+                    guard !ScanWork.isCancelled else { return }
+                    await self.accept(result, category: category, id: id)
+                }
+                guard !ScanWork.isCancelled else { return }
+                let snapshot = await self.results
+                let deduplicated = Self.droppingOverlaps(snapshot)
+                await self.acceptFinal(deduplicated, id: id)
             }
         }
+        scanTask = task
+        await ScanWork.value(of: task, token: token)
+        guard scanID == id else { return }
+        scanTask = nil
+        scanToken = nil
+        activity = .idle
+        currentCategory = nil
+        guard !token.isCancelled, !Task.isCancelled else { results = [:]; selected = []; status = "Scan cancelled"; return }
+        status = "Found \(totalBytes.bytes) in \(itemCount) items"
+    }
+
+    private func accept(_ result: CategoryResult, category: JunkCategory, id: UUID) {
+        guard scanID == id, activity == .scanning, scanToken?.isCancelled == false else { return }
+        results[category] = result
+        completedCategories += 1
+        currentCategory = category
+        status = "\(completedCategories) of \(totalCategories) categories · finished \(category.title.lowercased())"
+    }
+
+    private func acceptFinal(_ final: [JunkCategory: CategoryResult], id: UUID) {
+        guard scanID == id, scanning, scanToken?.isCancelled == false else { return }
+        results = final
+        selected.formIntersection(Set(allItems.map(\.url)))
+    }
+
+    func cancelScan() {
+        guard scanning else { return }
+        scanToken?.cancel()
+        scanTask?.cancel()
+        scanID = UUID()
+        scanTask = nil
+        scanToken = nil
+        currentCategory = nil
+        results = [:]
+        selected = []
+        activity = .idle
+        status = "Scan cancelled"
+    }
+
+    /// Parents cover their descendants regardless of category completion order.
+    /// For identical paths, the first category in display order wins.
+    nonisolated private static func droppingOverlaps(_ input: [JunkCategory: CategoryResult]) -> [JunkCategory: CategoryResult] {
+        var results = input
+        var records: [(Int, JunkCategory, URL, String)] = []
+        for (rank, category) in JunkCategory.allCases.enumerated() {
+            for item in input[category]?.items ?? [] where item.docker == nil {
+                if ScanWork.isCancelled { return [:] }
+                records.append((rank, category, item.url, FS.key(item.url)))
+            }
+        }
+        records.sort { ($0.3, $0.0) < ($1.3, $1.0) }
+        var listed = Set<String>(), keep: [JunkCategory: Set<URL>] = [:]
+        for (_, category, url, path) in records {
+            if ScanWork.isCancelled { return [:] }
+            var ancestor = path
+            var covered = listed.contains(ancestor)
+            while !covered, let slash = ancestor.lastIndex(of: "/") {
+                ancestor = String(ancestor[..<slash])
+                covered = listed.contains(ancestor)
+            }
+            guard !covered else { continue }
+            listed.insert(path)
+            keep[category, default: []].insert(url)
+        }
+        for category in JunkCategory.allCases {
+            results[category]?.items.removeAll { $0.docker == nil && keep[category]?.contains($0.url) != true }
+        }
+        return results
     }
 
     /// Selects every regenerable item (never downloads or large files — those need a human decision).
@@ -154,6 +236,7 @@ final class JunkModel {
             + (permanent < result.trashed.count ? " — empty the Trash to actually reclaim the space" : "")
             + (result.failures.isEmpty ? "" : " — \(result.failures.count) failed")
         let gone = Set(result.trashed)
+        lastCleanedSummary = gone.isEmpty ? nil : status
         for key in results.keys { results[key]?.items.removeAll { gone.contains($0.url) } }
         selected.subtract(gone)
     }
@@ -177,34 +260,75 @@ final class DuplicatesModel {
 
     var wasted: Int64 { groups.reduce(0) { $0 + $1.wasted } }
 
-    func scan() async {
+    private var scanTask: Task<[DuplicateGroup], Never>?
+    private var scanToken: ScanCancellation?
+    private var scanID = UUID()
+
+    func scan(using scanner: @escaping DuplicateFinder.Scan = { DuplicateFinder.find(roots: $0, minSize: $1, progress: $2) }) async {
         guard activity == .idle else { return }
         activity = .scanning
-        defer { activity = .idle }
+        let id = UUID(), token = ScanCancellation()
+        scanID = id
+        scanToken = token
         selected = []
         groups = []
+        status = "Indexing…"
         let roots = roots, minSize = Int64(minSizeMB * 1024 * 1024)
-        let found = await Task.detached {
-            DuplicateFinder.find(roots: roots, minSize: minSize) { message in
-                // Progress hops to the main actor later; drop any that arrive after the scan has finished.
-                Task { @MainActor in if self.activity == .scanning { self.status = message } }
+        let task = Task.detached {
+            ScanWork.$cancellation.withValue(token) {
+                scanner(roots, minSize) { message in
+                    Task { @MainActor in
+                        guard self.scanID == id, self.scanning, !token.isCancelled else { return }
+                        self.status = message
+                    }
+                }
             }
-        }.value
+        }
+        scanTask = task
+        let found = await ScanWork.value(of: task, token: token)
+        guard scanID == id else { return }
+        scanTask = nil
+        scanToken = nil
+        activity = .idle
+        guard !token.isCancelled, !Task.isCancelled else { status = "Scan cancelled"; return }
         groups = found
         status = "\(found.count) duplicate groups · \(wasted.bytes) reclaimable"
     }
 
-    /// Keeps the oldest copy in each group and selects the rest.
+    func cancelScan() {
+        guard scanning else { return }
+        scanToken?.cancel()
+        scanTask?.cancel()
+        scanID = UUID()
+        scanTask = nil
+        scanToken = nil
+        activity = .idle
+        status = "Scan cancelled"
+    }
+
+    /// All selection strategies use metadata captured by the scanner, never disk I/O on the UI actor.
     func selectAllButOldest() {
-        selected = []
-        for group in groups {
-            let sorted = group.files.sorted { creation($0) < creation($1) }
-            selected.formUnion(sorted.dropFirst())
+        selectKeeping { group, a, b in
+            let da = group.dates[a]?.creation ?? .distantFuture
+            let db = group.dates[b]?.creation ?? .distantFuture
+            return da == db ? a.path < b.path : da < db
         }
     }
 
-    private func creation(_ url: URL) -> Date {
-        (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantFuture
+    func selectAllButNewest() {
+        selectKeeping { group, a, b in
+            let da = group.dates[a]?.modification ?? .distantPast
+            let db = group.dates[b]?.modification ?? .distantPast
+            return da == db ? a.path < b.path : da > db
+        }
+    }
+
+    func selectAllButShortestPath() {
+        selectKeeping { _, a, b in a.path.count == b.path.count ? a.path < b.path : a.path.count < b.path.count }
+    }
+
+    private func selectKeeping(_ less: (DuplicateGroup, URL, URL) -> Bool) {
+        selected = Set(groups.flatMap { group in group.files.sorted { less(group, $0, $1) }.dropFirst() })
     }
 
     func trashSelected() async {
@@ -222,7 +346,7 @@ final class DuplicatesModel {
         let gone = Set(result.trashed)
         groups = groups.compactMap { g in
             let left = g.files.filter { !gone.contains($0) }
-            return left.count > 1 ? DuplicateGroup(id: g.id, size: g.size, files: left) : nil
+            return left.count > 1 ? DuplicateGroup(id: g.id, size: g.size, files: left, dates: g.dates.filter { !gone.contains($0.key) }) : nil
         }
         selected.subtract(gone)
         status = "Moved \(result.trashed.count) files (\(result.freed.bytes)) to Trash — empty it to reclaim the space"
@@ -252,13 +376,55 @@ final class AppsModel {
 
     var visible: [AppInfo] { onlyUnused ? apps.filter { $0.isUnused(days: unusedDays) } : apps }
 
-    func scan() async {
+    private var scanTask: Task<[AppInfo], Never>?
+    private var scanToken: ScanCancellation?
+    private var scanID = UUID()
+    private(set) var completedApps = 0
+    private(set) var totalApps = 0
+
+    func scan(using scanner: @escaping AppScanner.Scan = { AppScanner.scan(progress: $0) }) async {
         guard begin(.scanning) else { return }
-        defer { activity = .idle }
+        let id = UUID(), token = ScanCancellation()
+        scanID = id
+        scanToken = token
+        completedApps = 0
+        totalApps = 0
         status = "Scanning applications…"
-        apps = await Task.detached { AppScanner.scan() }.value
+        let task = Task.detached {
+            ScanWork.$cancellation.withValue(token) {
+                scanner { completed, total in
+                    Task { @MainActor in
+                        guard self.scanID == id, self.scanning, !token.isCancelled else { return }
+                        self.completedApps = max(self.completedApps, completed)
+                        self.totalApps = total
+                        self.status = "Scanning applications (\(self.completedApps)/\(total))…"
+                    }
+                }
+            }
+        }
+        scanTask = task
+        let found = await ScanWork.value(of: task, token: token)
+        guard scanID == id else { return }
+        scanTask = nil
+        scanToken = nil
+        activity = .idle
+        guard !token.isCancelled, !Task.isCancelled else { status = "Scan cancelled"; return }
+        apps = found
+        completedApps = found.count
+        totalApps = found.count
         let unused = apps.filter { $0.isUnused(days: unusedDays) }
         status = "\(apps.count) apps · \(unused.count) unused for \(unusedDays)+ days (\(unused.reduce(0) { $0 + $1.size }.bytes))"
+    }
+
+    func cancelScan() {
+        guard scanning else { return }
+        scanToken?.cancel()
+        scanTask?.cancel()
+        scanID = UUID()
+        scanTask = nil
+        scanToken = nil
+        activity = .idle
+        status = "Scan cancelled"
     }
 
     func askJev(_ client: TypeSafeClient) async {
@@ -301,13 +467,27 @@ struct ConnectionRow: Identifiable, Sendable {
     var trusted = false
     /// Identical (process, remote) sockets collapsed into this row.
     var count = 1
+    /// Optional reverse-DNS PTR hostname for the remote IP.
+    var hostname: String? = nil
     var level: RiskLevel { trusted ? .none : RiskLevel(signals: signals) }
     var jevKey: String { "\(exePath ?? connection.command)|\(connection.remote)" }
+}
+
+struct ClosedConnection: Identifiable, Sendable {
+    let id = UUID()
+    let row: ConnectionRow
+    let closedAt: Date
 }
 
 @MainActor @Observable
 final class NetworkModel {
     var rows: [ConnectionRow] = []
+    /// Connections that disappeared between snapshots during a session (capped at 50) so short-lived beacons remain visible.
+    var recentClosed: [ClosedConnection] = []
+    /// macOS Application Firewall + Packet Filter (pf) posture and active IP blocklist.
+    var posture = TrafficFilter.FirewallPosture()
+    var filterBusy = false
+    var filterMessage: String?
     // Nothing polls until the user clicks Snapshot or Watch.
     var jev: [String: JevJudgments.Verdict] = [:]  // keyed by exe+remote so polling doesn't re-bill
     enum Mode: Equatable { case idle, snapshot, watching }
@@ -322,6 +502,8 @@ final class NetworkModel {
     var status = "Click Snapshot for one reading, or Watch to poll every few seconds."
     private var firstSeen: [String: Date] = [:]
     private let signatures = SignatureCache()
+    private let resolver = HostResolver()
+    private var dnsTask: Task<Void, Never>?
     /// Binaries the user marked as false positives; their connections show as OK.
     /// Signed and bound to the binary's signer (see `Marks`): a binary at the same path with a different signer isn't trusted.
     private(set) var trusted = (UserDefaults.standard.dictionary(forKey: "networkTrustMarks") as? [String: String]) ?? [:] {
@@ -334,9 +516,31 @@ final class NetworkModel {
 
     func setTrusted(_ row: ConnectionRow, _ on: Bool) {
         guard let path = row.exePath else { return }
-        trusted[path] = on ? Marks.seal(ConnectionRow.trustContent(path: path, signer: row.signer, identity: SignatureCache.identity(path))) : nil
-        for i in rows.indices where rows[i].exePath == path { rows[i].trusted = on }
+        let revision = UUID()
+        trustRequests[path] = revision
+        if !on {
+            trusted[path] = nil
+            for i in rows.indices where rows[i].exePath == path { rows[i].trusted = false }
+            return
+        }
+        Task {
+            async let identity = signatures.identity(for: path)
+            async let signer = signatures.signer(for: path)
+            let (id, currentSigner) = await (identity, signer)
+            guard trustRequests[path] == revision else { return }
+            guard let id, currentSigner == row.signer else {
+                status = "Couldn't verify this binary; take another snapshot before trusting it."
+                return
+            }
+            trusted[path] = Marks.seal(ConnectionRow.trustContent(path: path, signer: currentSigner, identity: id))
+            for i in rows.indices where rows[i].exePath == path { rows[i].trusted = true }
+        }
     }
+    private var trustRequests: [String: UUID] = [:]
+    private var readID = UUID()
+    private var modeID = UUID()
+    private var readToken: ScanCancellation?
+    private var readTask: Task<[PreparedConnection], Error>?
     private var loop: Task<Void, Never>?
     private let launched = Date()
 
@@ -347,9 +551,11 @@ final class NetworkModel {
     func start(jev settings: JevSettings) {
         guard mode == .idle else { return }
         mode = .watching
+        modeID = UUID()
         loop = Task { [weak self] in
             while !Task.isCancelled, let self {
                 await self.read()
+                guard !Task.isCancelled, self.mode == .watching else { return }
                 if self.autoJev, let client = settings.client { await self.askJev(client, onlyUnjudged: true) }
                 try? await Task.sleep(for: .seconds(self.interval))
             }
@@ -359,6 +565,10 @@ final class NetworkModel {
     func stop() {
         loop?.cancel()
         loop = nil
+        readToken?.cancel()
+        readTask?.cancel()
+        readID = UUID()
+        modeID = UUID()
         mode = .idle
     }
 
@@ -366,36 +576,173 @@ final class NetworkModel {
     func refresh() async {
         guard mode == .idle else { return }
         mode = .snapshot
-        defer { mode = .idle }
+        let id = UUID()
+        modeID = id
+        defer { if modeID == id { mode = .idle } }
         await read()
     }
 
     private func read() async {
+        let id = UUID(), token = ScanCancellation()
+        readID = id
+        readToken = token
+        let signatures = signatures, trustedPaths = Set(trusted.keys)
+        let task = Task.detached {
+            try await ScanWork.$cancellation.withValue(token) {
+                try await Self.snapshot(signatures: signatures, trustedPaths: trustedPaths)
+            }
+        }
+        readTask = task
+        defer { if readID == id { readTask = nil; readToken = nil } }
         do {
-            let connections = try await Task.detached { try Lsof.connections() }.value
+            let prepared = try await withTaskCancellationHandler { try await task.value } onCancel: {
+                token.cancel()
+                task.cancel()
+            }
+            guard readID == id, !token.isCancelled, !Task.isCancelled else { return }
+            let previousRows = rows
             var fresh: [ConnectionRow] = []
-            var index: [String: Int] = [:]
-            for c in connections {
-                // Many sockets from one process to the same remote differ only by local port; show them once.
-                let key = "\(c.pid)|\(c.proto)|\(c.remote)"
-                if let i = index[key] { fresh[i].count += 1; continue }
-                index[key] = fresh.count
-                let path = Lsof.executablePath(pid: c.pid)
-                let signer = path != nil ? await signatures.signer(for: path!) : .unknown
-                // Only binaries with a trust mark are hashed, to check the mark is for this exact file.
-                var identity: String?
-                if let path, trusted[path] != nil { identity = await signatures.identity(for: path) }
+            for item in prepared {
+                let c = item.connection, path = item.path, signer = item.signer
                 let seen = firstSeen[c.id] ?? Date()
                 firstSeen[c.id] = seen
+                let priorHost = previousRows.first(where: { $0.connection.remoteHost == c.remoteHost })?.hostname
                 fresh.append(ConnectionRow(connection: c, exePath: path, signer: signer,
-                                           signals: RiskSignal.evaluate(c, exePath: path, signer: signer), firstSeen: seen,
-                                           trusted: path.map { isTrusted($0, signer, identity) } ?? false))
+                                           signals: item.signals, firstSeen: seen,
+                                           trusted: path.map { isTrusted($0, signer, item.identity) } ?? false,
+                                           count: item.count, hostname: priorHost))
             }
+            let liveIDs = Set(fresh.map(\.id))
+            if !previousRows.isEmpty {
+                let now = Date()
+                let gone = previousRows.filter { !$0.connection.isListening && !liveIDs.contains($0.id) }
+                if !gone.isEmpty {
+                    let closed = gone.map { ClosedConnection(row: $0, closedAt: now) }
+                    recentClosed = Array((closed + recentClosed).prefix(50))
+                }
+            }
+            firstSeen = firstSeen.filter { liveIDs.contains($0.key) }
             rows = fresh.sorted { ($0.level, jev[$0.jevKey]?.value ?? 0) > ($1.level, jev[$1.jevKey]?.value ?? 0) }
+            let outbound = rows.filter { !$0.connection.isListening }.count
+            let listeners = rows.count - outbound
             let flagged = rows.filter { $0.level >= .medium }.count
-            status = "\(rows.count) connections from \(Set(rows.map(\.connection.pid)).count) processes · \(flagged) flagged · \(Date().formatted(date: .omitted, time: .standard))"
+            status = "\(outbound) outbound · \(listeners) listening · \(Set(rows.map(\.connection.pid)).count) processes · \(flagged) flagged · \(Date().formatted(date: .omitted, time: .standard))"
+            resolveHostnames(for: rows)
         } catch {
-            status = "lsof failed: \(error.localizedDescription)"
+            guard readID == id, !token.isCancelled, !Task.isCancelled else { return }
+            status = "Socket snapshot failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func resolveHostnames(for snapshotRows: [ConnectionRow]) {
+        let ips = snapshotRows.filter { !$0.connection.isListening && $0.hostname == nil }.map(\.connection.remoteHost)
+        guard !ips.isEmpty else { return }
+        dnsTask?.cancel()
+        let resolver = resolver
+        dnsTask = Task { [weak self] in
+            let names = await resolver.resolveAll(ips)
+            guard !Task.isCancelled, let self, !names.isEmpty else { return }
+            for i in self.rows.indices {
+                if let name = names[self.rows[i].connection.remoteHost] {
+                    self.rows[i].hostname = name
+                }
+            }
+        }
+    }
+
+    func refreshPosture() async {
+        let p = await Task.detached { TrafficFilter.readPosture() }.value
+        posture = p
+    }
+
+    func isBlocked(_ ip: String) -> Bool {
+        posture.blockedIPs.contains(ip.lowercased())
+    }
+
+    func applyAppFirewall(enabled: Bool, stealth: Bool) async {
+        guard !filterBusy else { return }
+        filterBusy = true
+        filterMessage = nil
+        defer { filterBusy = false }
+        let error = await Task.detached { TrafficFilter.applyAppFirewall(enabled: enabled, stealth: stealth) }.value
+        await refreshPosture()
+        filterMessage = error ?? (enabled ? "Application Firewall enabled\(stealth ? " with Stealth Mode" : "")." : "Application Firewall turned off.")
+    }
+
+    func blockRemoteIP(_ ip: String) async {
+        guard !filterBusy else { return }
+        let target = ip.lowercased()
+        guard TrafficFilter.isValidBlockTarget(target) else {
+            filterMessage = "Cannot block \(ip): loopback or invalid IP/CIDR."
+            return
+        }
+        filterBusy = true
+        filterMessage = nil
+        defer { filterBusy = false }
+        let next = TrafficFilter.normalizedTargets(posture.blockedIPs + [target])
+        let scrub = posture.scrubEnabled
+        let error = await Task.detached { TrafficFilter.applyPacketFilter(blocked: next, scrub: scrub) }.value
+        await refreshPosture()
+        filterMessage = error ?? "Blocked \(target) in macOS Packet Filter (pf)."
+    }
+
+    func unblockRemoteIP(_ ip: String) async {
+        guard !filterBusy else { return }
+        filterBusy = true
+        filterMessage = nil
+        defer { filterBusy = false }
+        let target = ip.lowercased()
+        let next = posture.blockedIPs.filter { $0 != target }
+        let scrub = posture.scrubEnabled
+        let error = await Task.detached { TrafficFilter.applyPacketFilter(blocked: next, scrub: scrub) }.value
+        await refreshPosture()
+        filterMessage = error ?? "Unblocked \(target)."
+    }
+
+    func setPacketScrub(_ on: Bool) async {
+        guard !filterBusy else { return }
+        filterBusy = true
+        filterMessage = nil
+        defer { filterBusy = false }
+        let blocked = posture.blockedIPs
+        let error = await Task.detached { TrafficFilter.applyPacketFilter(blocked: blocked, scrub: on) }.value
+        await refreshPosture()
+        filterMessage = error ?? (on ? "Packet scrubbing enabled in pf." : "Packet scrubbing turned off.")
+    }
+
+    struct PreparedConnection: Sendable {
+        let connection: Connection
+        let path: String?
+        let signer: Signer
+        let identity: String?
+        let signals: [RiskSignal]
+        let count: Int
+    }
+
+    nonisolated static func snapshot(signatures: SignatureCache, trustedPaths: Set<String> = []) async throws -> [PreparedConnection] {
+        let connections: [Connection]
+        if let fast = ProcNet.sockets(includeListening: true), !fast.isEmpty {
+            connections = fast
+        } else {
+            connections = try Lsof.connections()
+        }
+        guard !ScanWork.isCancelled else { return [] }
+        let paths = Dictionary(uniqueKeysWithValues: Set(connections.map(\.pid)).compactMap { pid in
+            Lsof.executablePath(pid: pid).map { (pid, $0) }
+        })
+        var grouped: [String: (Connection, Int)] = [:]
+        for c in connections {
+            let key = c.isListening ? "L|\(c.pid)|\(c.proto)|\(c.local)" : "\(c.pid)|\(c.proto)|\(c.remote)"
+            if let value = grouped[key] { grouped[key] = (value.0, value.1 + 1) }
+            else { grouped[key] = (c, 1) }
+        }
+        let resolved = await signatures.resolve(Array(paths.values), identities: trustedPaths)
+        return grouped.keys.sorted().compactMap { key in
+            guard !ScanWork.isCancelled, let (c, count) = grouped[key] else { return nil }
+            let path = paths[c.pid], signature = path.flatMap { resolved[$0] }
+            let signer = signature?.signer ?? .unknown
+            return PreparedConnection(connection: c, path: path, signer: signer, identity: signature?.identity,
+                                      signals: RiskSignal.evaluate(c, exePath: path, signer: signer), count: count)
         }
     }
 
@@ -432,6 +779,9 @@ final class AuditModel {
         case removing
     }
     private(set) var phase = Phase.idle
+    private var collectTask: Task<AuditReport, Never>?
+    private var collectToken: ScanCancellation?
+    private var collectID = UUID()
     /// Outcome of the last AI triage, shown after the summary until the next audit.
     private var triageNote: String?
     /// Off until the user turns it on: Run audit stays local unless they've chosen to send flagged items to a model.
@@ -447,7 +797,9 @@ final class AuditModel {
         case .collecting: return "Collecting evidence…"
         case .triaging(let model, let items): return summary + " · asking \(model) about \(items) items…"
         case .removing: return summary + " · removing…"
-        case .idle: return lastScan == nil ? "Runs only when you click Run audit." : summary + (triageNote ?? "")
+        case .idle:
+            if lastScan == nil, triageNote != nil { return "Collection cancelled." }
+            return lastScan == nil ? "Runs only when you click Run audit." : summary + (triageNote ?? "")
         }
     }
     var provider = InferenceProvider(rawValue: UserDefaults.standard.string(forKey: "inferenceProvider") ?? "") ?? .bedrock {
@@ -467,6 +819,40 @@ final class AuditModel {
         didSet { UserDefaults.standard.set(openAIModel, forKey: "openAIModel") }
     }
     var lastScan: Date?
+    /// Observation IDs from the previous audit run, so rescans highlight newly appearing items.
+    private(set) var previousIDs: Set<String> = []
+    private(set) var newFindingIDs: Set<String> = []
+
+    func isNewFinding(_ o: AuditItem) -> Bool { newFindingIDs.contains(o.id) }
+
+    /// Plain-text Markdown export of the current security audit report (redacted of secrets/home path).
+    func markdownReport() -> String {
+        let header = "# BigMac Security Audit\n\n- Scanned: \(lastScan?.formatted(date: .abbreviated, time: .shortened) ?? "Not run")\n- Summary: \(summary)\n\n"
+        var sections: [String] = [header]
+        for kind in AuditItem.Kind.allCases {
+            let items = report.observations.filter { $0.kind == kind && !isDismissed($0) && severity($0) > .none }
+            guard !items.isEmpty else { continue }
+            sections.append("## \(kind.rawValue) (\(items.count))\n")
+            for o in items.sorted(by: { severity($0) > severity($1) }) {
+                sections.append("- **[\(severity(o).label)]** `\(o.title)`")
+                if !o.signals.isEmpty {
+                    sections.append("  - Signals: \(o.signals.joined(separator: "; "))")
+                }
+                for line in o.evidence.prefix(4) {
+                    sections.append("  - \(Redact.scrub(line))")
+                }
+                if let v = verdicts[o.id] {
+                    sections.append("  - AI (\(v.call.label)): \(v.rationale) → \(v.action)")
+                }
+            }
+            sections.append("")
+        }
+        if !report.notes.isEmpty {
+            sections.append("## Not Covered\n")
+            for n in report.notes { sections.append("- \(n)") }
+        }
+        return sections.joined(separator: "\n")
+    }
 
     /// The configured model, or why it can't run yet.
     var client: Result<any ToolModel, InferenceError> {
@@ -522,10 +908,41 @@ final class AuditModel {
         phase = .collecting
         verdicts = [:]
         triageNote = nil
-        report = await Task.detached { await HostAudit.run() }.value
+        let id = UUID(), token = ScanCancellation()
+        collectID = id
+        collectToken = token
+        let task = Task.detached {
+            await ScanWork.$cancellation.withValue(token) { await HostAudit.run() }
+        }
+        collectTask = task
+        let found = await ScanWork.value(of: task, token: token)
+        guard collectID == id else { return }
+        collectTask = nil
+        collectToken = nil
+        phase = .idle
+        guard !token.isCancelled, !Task.isCancelled else { triageNote = " · collection cancelled"; return }
+        if lastScan != nil {
+            let prev = Set(report.observations.map(\.id))
+            previousIDs = prev
+            newFindingIDs = Set(found.observations.map(\.id)).subtracting(prev)
+        } else {
+            newFindingIDs = []
+        }
+        report = found
         lastScan = Date()
         phase = .idle
         if triageAfterScan { await triage() }
+    }
+
+    func cancel() {
+        guard phase == .collecting else { return }
+        collectToken?.cancel()
+        collectTask?.cancel()
+        collectID = UUID()
+        collectTask = nil
+        collectToken = nil
+        phase = .idle
+        triageNote = " · collection cancelled"
     }
 
     func triage() async {
@@ -558,9 +975,12 @@ final class AuditModel {
             + (lastScan.map { " · \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
     }
 
-    func trash(_ o: AuditItem) -> String {
+    func trash(_ o: AuditItem) async -> String {
+        guard phase == .idle else { return "Wait for the current audit step to finish." }
         guard let url = o.path else { return "Nothing to remove" }
-        let result = FS.trash([(url, 0)])
+        phase = .removing
+        defer { phase = .idle }
+        let result = await Task.detached { FS.trash([(url, 0)]) }.value
         if result.trashed.isEmpty {
             return "Couldn't move \(FS.tildePath(url)) to Trash (\(result.failures.first?.1 ?? "permission denied")). System items need: sudo rm \"\(url.path)\""
         }

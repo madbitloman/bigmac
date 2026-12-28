@@ -1,27 +1,121 @@
 import SwiftUI
 
 struct NetworkView: View {
+    enum Scope: String, CaseIterable, Identifiable {
+        case outbound = "Outbound"
+        case listening = "Listening"
+        case closed = "Recently Closed"
+        var id: String { rawValue }
+    }
+
+    enum SortKey: String, CaseIterable, Identifiable {
+        case risk = "Risk"
+        case process = "Process"
+        case remote = "Remote"
+        case sockets = "Sockets"
+        var id: String { rawValue }
+    }
+
+    struct ProcessGroup: Identifiable {
+        var id: String { key }
+        let key: String
+        let name: String
+        let exePath: String?
+        let signer: Signer
+        let rows: [ConnectionRow]
+        var maxLevel: RiskLevel { rows.map(\.level).max() ?? .none }
+        var totalSockets: Int { rows.reduce(0) { $0 + $1.count } }
+        var allTrusted: Bool { rows.allSatisfy(\.trusted) }
+    }
+
     @Environment(NetworkModel.self) private var model
     @Environment(JevSettings.self) private var jev
+    @Environment(AdBlockModel.self) private var adBlock
+    @State private var scope: Scope = .outbound
+    @State private var sortKey: SortKey = .risk
+    @State private var groupByProcess = false
     @State private var killTarget: ConnectionRow?
+    @State private var blockTarget: String?
+    @State private var unblockTarget: String?
+    @State private var manualBlockIP = ""
+    @State private var blockInputError = false
     @State private var onlyFlagged = false
     @State private var levels: Set<RiskLevel> = []
     @State private var onlyTrusted = false
     @State private var showAll = false
+    @State private var query = ""
+    @State private var expanded: Set<String> = []
     private let pageSize = 100
 
-    private var rows: [ConnectionRow] {
-        if onlyTrusted { return model.rows.filter(\.trusted) }
-        if !levels.isEmpty { return model.rows.filter { levels.contains($0.level) } }
-        return onlyFlagged ? model.rows.filter { $0.level >= .medium || (model.jev[$0.jevKey]?.value ?? 0) >= 0.5 } : model.rows
+    private var scopedRows: [ConnectionRow] {
+        switch scope {
+        case .outbound: model.rows.filter { !$0.connection.isListening }
+        case .listening: model.rows.filter { $0.connection.isListening }
+        case .closed: model.recentClosed.map(\.row)
+        }
     }
 
-    /// Counts per risk level; click one to show only those.
+    private var rows: [ConnectionRow] {
+        let filtered = scopedRows.filter { row in
+            let matchesQuery = query.isEmpty || [displayName(row), row.connection.remote, row.connection.local,
+                row.hostname ?? "", row.exePath ?? "", row.signer.label, String(row.connection.pid)]
+                .joined(separator: " ").localizedCaseInsensitiveContains(query)
+            let matchesRisk = onlyTrusted ? row.trusted : !levels.isEmpty ? levels.contains(row.level)
+                : !onlyFlagged || row.level >= .medium || (model.jev[row.jevKey]?.value ?? 0) >= 0.5
+            return matchesQuery && matchesRisk
+        }
+        return filtered.sorted { a, b in
+            switch sortKey {
+            case .risk:
+                if a.level != b.level { return a.level > b.level }
+                let ja = model.jev[a.jevKey]?.value ?? 0, jb = model.jev[b.jevKey]?.value ?? 0
+                if ja != jb { return ja > jb }
+                return displayName(a).localizedCaseInsensitiveCompare(displayName(b)) == .orderedAscending
+            case .process:
+                let cmp = displayName(a).localizedCaseInsensitiveCompare(displayName(b))
+                return cmp == .orderedSame ? a.level > b.level : cmp == .orderedAscending
+            case .remote:
+                let ra = a.hostname ?? a.connection.remote
+                let rb = b.hostname ?? b.connection.remote
+                return ra.localizedCaseInsensitiveCompare(rb) == .orderedAscending
+            case .sockets:
+                if a.count != b.count { return a.count > b.count }
+                return a.level > b.level
+            }
+        }
+    }
+
+    private var groupedProcesses: [ProcessGroup] {
+        var buckets: [String: [ConnectionRow]] = [:]
+        for r in rows {
+            let key = r.exePath ?? "\(r.connection.command)#\(r.connection.pid)"
+            buckets[key, default: []].append(r)
+        }
+        return buckets.map { key, items in
+            let first = items[0]
+            return ProcessGroup(key: key, name: displayName(first), exePath: first.exePath, signer: first.signer, rows: items)
+        }.sorted { a, b in
+            switch sortKey {
+            case .risk:
+                if a.maxLevel != b.maxLevel { return a.maxLevel > b.maxLevel }
+                return a.totalSockets > b.totalSockets
+            case .process, .remote:
+                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            case .sockets:
+                return a.totalSockets > b.totalSockets
+            }
+        }
+    }
+
+    /// Counts per risk level for the active scope; click one to show only those.
     private var summary: some View {
-        let count = { (l: RiskLevel) in model.rows.filter { $0.level == l }.count }
-        let trusted = model.rows.filter(\.trusted).count
+        let base = scopedRows
+        let count = { (l: RiskLevel) in base.filter { $0.level == l }.count }
+        let trusted = base.filter(\.trusted).count
         let filtering = !levels.isEmpty || onlyTrusted
-        return Card("Connections", trailing: "\(model.rows.count) open · \(Set(model.rows.map(\.connection.pid)).count) processes") {
+        let outboundCount = model.rows.filter { !$0.connection.isListening }.count
+        let listenCount = model.rows.count - outboundCount
+        return Card("Connections", trailing: "\(outboundCount) outbound · \(listenCount) listening · \(Set(model.rows.map(\.connection.pid)).count) processes") {
             if filtering { Button("Show all") { levels = []; onlyTrusted = false }.buttonStyle(.link) }
         } content: {
             HStack(spacing: 6) {
@@ -43,6 +137,73 @@ struct NetworkView: View {
         }
     }
 
+    /// Kernel firewall, stealth mode, packet scrubbing, and active pf IP blocks.
+    private var trafficShield: some View {
+        let p = model.posture
+        let fwOn = p.firewallEnabled == true
+        let stealthOn = p.stealthMode == true
+        return Card("Traffic Shield", symbol: "shield.checkered", trailing: p.blockedIPs.isEmpty ? "macOS Firewall + pf" : "\(p.blockedIPs.count) IP(s) blocked in pf") {
+            if model.filterBusy { ProgressView().controlSize(.small) }
+            if !fwOn || !stealthOn {
+                Button {
+                    Task { await model.applyAppFirewall(enabled: true, stealth: true) }
+                } label: {
+                    ActionLabel("Enable Firewall & Stealth", symbol: "lock.shield")
+                }
+                .buttonStyle(.ghost).disabled(model.filterBusy)
+                .help("Turns on macOS Application Firewall and Stealth Mode (drops unsolicited port scans & ICMP probes). Asks for your password.")
+            }
+        } content: {
+            HStack(spacing: 24) {
+                Fact("App Firewall", p.firewallEnabled == nil ? "Unknown" : fwOn ? "On" : "Off")
+                Fact("Stealth Mode", p.stealthMode == nil ? "Unknown" : stealthOn ? "On (drops scans)" : "Off")
+                Fact("Packet Scrub (pf)", p.scrubEnabled ? "Active" : "Off")
+                Fact("Blocked IPs", "\(p.blockedIPs.count)")
+                Spacer(minLength: 0)
+                Button(p.scrubEnabled ? "Disable Scrub" : "Enable Scrub") {
+                    Task { await model.setPacketScrub(!p.scrubEnabled) }
+                }
+                .buttonStyle(.ghost).disabled(model.filterBusy)
+                .help("Uses macOS pf `scrub in all` to normalize fragmented/malformed packets and drop invalid TCP scan flags.")
+            }
+            HStack(spacing: 8) {
+                TextField("Block IP or CIDR in pf (e.g. 203.0.113.45 or 198.51.100.0/24)", text: $manualBlockIP)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: manualBlockIP) { blockInputError = false }
+                    .onSubmit(submitManualBlock)
+                Button("Block IP…", action: submitManualBlock)
+                    .buttonStyle(.ghost).disabled(manualBlockIP.trimmed.isEmpty || model.filterBusy)
+            }
+            if blockInputError {
+                Text("Enter a valid non-loopback IPv4, IPv6, or CIDR range (prefix /8–/32 for IPv4, /16–/128 for IPv6).")
+                    .font(Theme.small).foregroundStyle(Theme.red)
+            }
+            if !p.blockedIPs.isEmpty {
+                FlowLayout(spacing: 6) {
+                    ForEach(p.blockedIPs, id: \.self) { ip in
+                        HStack(spacing: 4) {
+                            Text(ip).font(Theme.mono)
+                            Button { unblockTarget = ip } label: {
+                                Image(systemName: "xmark.circle.fill").font(.system(size: 11))
+                            }
+                            .buttonStyle(.plain).foregroundStyle(Theme.secondary)
+                            .accessibilityLabel("Unblock \(ip)")
+                            .help("Remove \(ip) from pf blocklist")
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Theme.red.opacity(0.12), in: Capsule())
+                    }
+                }
+            }
+        }
+    }
+
+    private func submitManualBlock() {
+        let trimmed = manualBlockIP.trimmed
+        guard TrafficFilter.isValidBlockTarget(trimmed) else { blockInputError = true; return }
+        blockTarget = trimmed
+    }
+
     /// Some binaries are named after their version (Claude Code installs as `…/claude/versions/2.1.312`).
     private func displayName(_ row: ConnectionRow) -> String {
         let cmd = row.connection.command
@@ -55,91 +216,236 @@ struct NetworkView: View {
     var body: some View {
         @Bindable var model = model
         PaneView(title: "Network", status: model.status, busy: model.busy) {
-            FilterChip(title: "Flagged", isOn: $onlyFlagged).disabled(!levels.isEmpty || onlyTrusted)
-            FilterChip(title: "Auto-Jev", isOn: $model.autoJev).disabled(jev.client == nil)
-                .help("Judge each new (binary, remote) pair with Jev. Results are cached, so polling doesn't re-bill.")
-            Button { Task { await model.askJev(jev.client!) } } label: { ActionLabel("Ask Jev", symbol: "brain") }
-                .buttonStyle(.ghost).disabled(jev.client == nil || model.rows.isEmpty)
+            if let client = jev.client {
+                FilterChip(title: "Auto-Jev", isOn: $model.autoJev).disabled(jev.client == nil)
+                    .help("Judge each new (binary, remote) pair with Jev. Results are cached, so polling doesn't re-bill.")
+                Button { Task { await model.askJev(client) } } label: { ActionLabel("Ask Jev", symbol: "brain") }
+                    .buttonStyle(.ghost).disabled(jev.client == nil || model.rows.isEmpty)
+            }
             Button { Task { await model.refresh() } } label: { ActionLabel("Snapshot", key: "⌘R") }
                 .buttonStyle(.ghost).keyboardShortcut("r").disabled(model.busy)
+            Picker("Watch interval", selection: $model.interval) {
+                ForEach([2.0, 5.0, 10.0], id: \.self) { Text("\(Int($0))s").tag($0) }
+            }.labelsHidden().fixedSize().help("Watch interval")
             Button { model.running ? model.stop() : model.start(jev: jev) } label: {
                 ActionLabel(model.running ? "Stop" : "Watch", symbol: model.running ? "pause.fill" : "play.fill")
             }
             .buttonStyle(.primary)
         } content: {
             CardColumn {
+                if let msg = model.filterMessage {
+                    Callout(symbol: "shield", text: msg, tint: Theme.blue, actionTitle: "Dismiss") { model.filterMessage = nil }
+                }
+                trafficShield
                 if model.rows.isEmpty {
                     EmptyState(symbol: "point.3.connected.trianglepath.dotted", title: "No reading yet",
-                               message: "Snapshot lists your processes' open connections once. Watch re-reads them every \(Int(model.interval)) s until you stop it. Risk comes from code signature, binary location and port.") {
+                               message: "Snapshot inspects open outbound and listening sockets via Darwin libproc. Watch tracks changes and keeps recently closed connections so short-lived beacons stay visible.") {
                         Button { Task { await model.refresh() } } label: { ActionLabel("Snapshot", key: "⌘R") }.buttonStyle(.primary)
                     }
                 } else {
                     summary
-                    let shown = showAll ? rows : Array(rows.prefix(pageSize))
+                    HStack(spacing: 8) {
+                        Picker("Scope", selection: $scope) {
+                            let outCount = model.rows.filter { !$0.connection.isListening }.count
+                            let lisCount = model.rows.count - outCount
+                            Text("Outbound (\(outCount))").tag(Scope.outbound)
+                            Text("Listening (\(lisCount))").tag(Scope.listening)
+                            Text("Closed (\(model.recentClosed.count))").tag(Scope.closed)
+                        }
+                        .pickerStyle(.segmented).labelsHidden().fixedSize()
+                        SearchField(text: $query, prompt: "Filter by process, hostname, IP, port or signer…")
+                        Picker("Sort", selection: $sortKey) {
+                            ForEach(SortKey.allCases) { k in Text("Sort: \(k.rawValue)").tag(k) }
+                        }.labelsHidden().fixedSize()
+                        FilterChip(title: "Group", isOn: $groupByProcess)
+                            .help("Collapse multiple sockets from the same binary into one row.")
+                        FilterChip(title: "Flagged", isOn: $onlyFlagged).disabled(!levels.isEmpty || onlyTrusted)
+                    }
                     Card(nil) {
                         CardRows {
                             HStack(spacing: 10) {
-                                Text("Risk").frame(width: 116, alignment: .leading)
-                                Text("Process")
-                                Spacer()
-                                Text("Remote").frame(width: 190, alignment: .leading)
-                                Text("Signer").frame(width: 150, alignment: .leading)
+                                Text("Risk").frame(width: 96, alignment: .leading)
+                                Text("Process").frame(maxWidth: .infinity, alignment: .leading)
+                                Text(scope == .listening ? "Bound" : "Remote").frame(width: 215, alignment: .leading)
+                                Text("Signer").frame(width: 155, alignment: .leading)
+                                Color.clear.frame(width: 10)
                             }
                             .font(Theme.small).foregroundStyle(Theme.secondary)
                             .padding(.horizontal, 10).padding(.bottom, 4)
                             if rows.isEmpty {
-                                Text("Nothing matches these filters.").font(Theme.small).foregroundStyle(Theme.secondary).padding(10)
-                            }
-                            ForEach(shown) { row($0) }
-                            if rows.count > shown.count {
-                                ShowMore(hidden: rows.count - shown.count) { showAll = true }.padding(.horizontal, 10)
+                                Text(scope == .closed && model.recentClosed.isEmpty
+                                     ? "No closed connections recorded yet. Start Watch to capture short-lived connections."
+                                     : "Nothing matches these filters.")
+                                    .font(Theme.small).foregroundStyle(Theme.secondary).padding(10)
+                            } else if groupByProcess {
+                                ForEach(groupedProcesses) { processGroupRow($0) }
+                            } else {
+                                let shown = showAll ? rows : Array(rows.prefix(pageSize))
+                                ForEach(shown) { row($0) }
+                                if rows.count > shown.count {
+                                    ShowMore(hidden: rows.count - shown.count) { showAll = true }.padding(.horizontal, 10)
+                                }
                             }
                         }
                     }
                 }
             }
         }
+        .task { if !adBlock.demo { await model.refreshPosture() } }
         .confirmationDialog("Send SIGTERM to \(killTarget?.connection.command ?? "") (pid \(killTarget?.connection.pid ?? 0))?",
                             isPresented: Binding(get: { killTarget != nil }, set: { if !$0 { killTarget = nil } })) {
             Button("Quit process", role: .destructive) { if let t = killTarget { model.kill(t) }; killTarget = nil }
         }
+        .confirmationDialog("Block \(blockTarget ?? "") in macOS Packet Filter (pf)?",
+                            isPresented: Binding(get: { blockTarget != nil }, set: { if !$0 { blockTarget = nil } })) {
+            Button("Block IP", role: .destructive) {
+                if let ip = blockTarget {
+                    manualBlockIP = ""
+                    Task { await model.blockRemoteIP(ip) }
+                }
+                blockTarget = nil
+            }
+        } message: {
+            Text("Drops all inbound and outbound traffic to \(blockTarget ?? "") in BigMac's pf anchor. macOS will ask for your password.")
+        }
+        .confirmationDialog("Unblock \(unblockTarget ?? "")?",
+                            isPresented: Binding(get: { unblockTarget != nil }, set: { if !$0 { unblockTarget = nil } })) {
+            Button("Unblock IP") {
+                if let ip = unblockTarget { Task { await model.unblockRemoteIP(ip) } }
+                unblockTarget = nil
+            }
+        } message: {
+            Text("Removes \(unblockTarget ?? "") from BigMac's pf blocklist. macOS will ask for your password.")
+        }
+    }
+
+    private func processGroupRow(_ group: ProcessGroup) -> some View {
+        let key = "grp:\(group.key)"
+        let open = expanded.contains(key)
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if open { expanded.remove(key) } else { expanded.insert(key) }
+            } label: {
+                Row(selected: open) {
+                    Pill(text: group.maxLevel.label, tint: Theme.risk(group.maxLevel)).frame(width: 96, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(group.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                        Text("\(group.rows.count) endpoint(s) · \(group.totalSockets) socket(s)")
+                            .font(Theme.small).foregroundStyle(Theme.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Text(group.rows.first.map { $0.hostname ?? ($0.connection.isListening ? $0.connection.local : $0.connection.remote) } ?? "")
+                        .font(Theme.mono).lineLimit(1).truncationMode(.middle).frame(width: 215, alignment: .leading)
+                    Text(group.signer.label).font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(2)
+                        .frame(width: 155, alignment: .leading)
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.secondary).frame(width: 10)
+                }
+            }
+            .buttonStyle(.plain)
+            if open {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(group.rows) { row($0) }
+                }
+                .padding(.leading, 18)
+            }
+        }
     }
 
     private func row(_ row: ConnectionRow) -> some View {
-        Row {
-            HStack(spacing: 4) {
-                Pill(text: row.level.label, tint: Theme.risk(row.level))
-                if model.isNew(row) { Pill(text: "new", tint: Theme.accent, dot: false) }
-            }
-            .frame(width: 116, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(displayName(row)).fontWeight(.medium).lineLimit(1)
-                    Text(verbatim: String(row.connection.pid)).monoSecondary().fixedSize()
-                    if row.count > 1 { Text(verbatim: "×\(row.count)").monoSecondary().fixedSize().help("\(row.count) sockets to this remote") }
-                    if row.trusted { Pill(text: "trusted", tint: Theme.tertiary, dot: false) }
-                    if let v = model.jev[row.jevKey] {
-                        Pill(text: "Jev \(Int(v.value * 100))%", tint: v.value >= 0.66 ? Theme.red : v.value >= 0.33 ? Theme.orange : Theme.green)
+        let open = expanded.contains(row.id)
+        let remoteIP = row.connection.remoteHost
+        let blocked = !row.connection.isListening && model.isBlocked(remoteIP)
+        let canBlock = !row.connection.isListening && TrafficFilter.isValidBlockTarget(remoteIP)
+        let endpointPrimary = row.connection.isListening ? row.connection.local : (row.hostname ?? row.connection.remote)
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if open { expanded.remove(row.id) } else { expanded.insert(row.id) }
+            } label: {
+                Row(selected: open) {
+                    Pill(text: row.level.label, tint: Theme.risk(row.level)).frame(width: 96, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(displayName(row)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                        HStack(spacing: 5) {
+                            Text("PID \(row.connection.pid)").font(Theme.small).foregroundStyle(Theme.secondary)
+                            if row.count > 1 { Text("×\(row.count)").font(Theme.label).foregroundStyle(Theme.secondary) }
+                            if row.connection.isListening {
+                                Text(row.connection.isExposedListener ? "LISTEN (all)" : "LISTEN (local)")
+                                    .font(Theme.label)
+                                    .foregroundStyle(row.connection.isExposedListener ? Theme.orange : Theme.secondary)
+                            }
+                            if blocked { Text("Blocked").font(Theme.label).foregroundStyle(Theme.red) }
+                            if row.trusted { Text("Trusted").font(Theme.label).foregroundStyle(Theme.green) }
+                            else if model.isNew(row) { Text("New").font(Theme.label).foregroundStyle(Theme.blue) }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(endpointPrimary).font(row.hostname != nil && !row.connection.isListening ? Theme.small : Theme.mono)
+                            .lineLimit(1).truncationMode(.middle)
+                        if let host = row.hostname, !row.connection.isListening, host != row.connection.remote {
+                            Text(row.connection.remote).font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(Theme.tertiary).lineLimit(1).truncationMode(.middle)
+                        }
                     }
+                    .frame(width: 215, alignment: .leading)
+                    .help(row.connection.isListening ? row.connection.local : "\(row.hostname ?? "") \(row.connection.remote)".trimmed)
+                    Text(row.signer.label).font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(2)
+                        .frame(width: 155, alignment: .leading).help(row.signer.label)
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.secondary).frame(width: 10)
                 }
-                Text(row.signals.isEmpty ? (row.exePath.map { FS.tildePath(URL(filePath: $0)) } ?? "?") : row.signals.map(\.rawValue).joined(separator: " · "))
-                    .font(Theme.small).foregroundStyle(row.signals.isEmpty ? Theme.tertiary : Theme.orange)
-                    .lineLimit(1).truncationMode(.middle)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .layoutPriority(1)
-            Text("\(row.connection.remoteHost):\(row.connection.remotePort.map(String.init) ?? "–")")
-                .font(Theme.mono).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
-                .frame(width: 190, alignment: .leading)
-                .textSelection(.enabled)
-            Text(row.signer.label).font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(1)
-                .frame(width: 150, alignment: .leading)
+            .buttonStyle(.plain)
+            .accessibilityHint(open ? "Collapse connection details" : "Expand connection details")
+            if open {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text(row.exePath ?? "Executable path unavailable").font(Theme.mono).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("\(row.signer.label) · \(row.connection.proto) · \(row.connection.state) · \(row.count) socket(s)")
+                        .font(Theme.small).textSelection(.enabled)
+                    Text(row.connection.isListening ? "Listening on \(row.connection.local)" : "\(row.connection.local) → \(row.connection.remote)")
+                        .font(Theme.mono).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    if let host = row.hostname {
+                        Text("Reverse DNS: \(host)").font(Theme.small).foregroundStyle(Theme.secondary).textSelection(.enabled)
+                    }
+                    if let verdict = model.jev[row.jevKey] {
+                        Text("Jev risk estimate: \(Int(verdict.value * 100))% (optional AI judgment)").font(Theme.small)
+                    }
+                    if row.signals.isEmpty { Text("No risk signals in this snapshot.").font(Theme.small).foregroundStyle(Theme.secondary) }
+                    ForEach(row.signals, id: \.rawValue) { signal in
+                        Label(signal.rawValue, systemImage: "exclamationmark.circle").font(Theme.small)
+                            .foregroundStyle(Theme.orange).fixedSize(horizontal: false, vertical: true)
+                    }
+                    FlowLayout {
+                        if let path = row.exePath {
+                            Button("Reveal binary", systemImage: "folder") { revealInFinder(URL(filePath: path)) }
+                        }
+                        Button("Copy address", systemImage: "doc.on.doc") {
+                            copyText(row.connection.isListening ? row.connection.local : row.connection.remote)
+                        }
+                        if canBlock {
+                            if blocked {
+                                Button("Unblock \(remoteIP)…", systemImage: "shield.slash") { unblockTarget = remoteIP }
+                            } else {
+                                Button("Block \(remoteIP)…", systemImage: "hand.raised.fill") { blockTarget = remoteIP }
+                            }
+                        }
+                        if row.exePath != nil {
+                            Button(row.trusted ? "Stop trusting" : "Trust") { model.setTrusted(row, !row.trusted) }
+                        }
+                        Button("Quit process…", role: .destructive) { killTarget = row }
+                    }.buttonStyle(.ghost)
+                }
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.selected.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            }
         }
         .contextMenu {
             if let path = row.exePath { Button("Reveal binary in Finder") { revealInFinder(URL(filePath: path)) } }
-            Button("Copy remote address") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(row.connection.remote, forType: .string)
+            Button("Copy address") { copyText(row.connection.isListening ? row.connection.local : row.connection.remote) }
+            if canBlock {
+                Button(blocked ? "Unblock \(remoteIP) in pf…" : "Block \(remoteIP) in pf…") {
+                    if blocked { unblockTarget = remoteIP } else { blockTarget = remoteIP }
+                }
             }
             if row.exePath != nil {
                 Button(row.trusted ? "Stop trusting this binary" : "Trust this binary (false positive)") { model.setTrusted(row, !row.trusted) }

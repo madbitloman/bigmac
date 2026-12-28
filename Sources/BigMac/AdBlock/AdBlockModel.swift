@@ -36,7 +36,9 @@ final class AdBlockModel {
     private let store: SettingsStore
     /// False in an unbundled debug run: there's no app group, so Safari never sees these settings.
     let linkedToSafari: Bool
-    private(set) var settings: SafariSettings
+    private(set) var settings: SafariSettings {
+        didSet { if oldValue != settings { ruleCount = BlockerEngine.ruleCount(for: settings, manifest: filterManifest) } }
+    }
     /// The manifest of the content blocker's filter lists (empty in a build without ad blocking).
     let filterManifest: Data
 
@@ -77,8 +79,11 @@ final class AdBlockModel {
             store = SettingsStore(defaults: .standard)
             linkedToSafari = false
         }
-        settings = store.loadSettings()
+        let initialSettings = store.loadSettings()
+        settings = initialSettings
         filterManifest = Self.loadFilterManifest()
+        filterLists = BlockerEngine.filterLists(manifest: filterManifest)
+        ruleCount = BlockerEngine.ruleCount(for: initialSettings, manifest: filterManifest)
         youTubeSkipperBundled = Bundle.main.builtInPlugInsURL.map {
             FileManager.default.fileExists(atPath: $0.appending(path: "BigMacPopupBlocker.appex/Contents/Resources/youtube.js").path)
         } ?? false
@@ -113,9 +118,9 @@ final class AdBlockModel {
     var included: Bool { BlockerEngine.included }
 
     /// The content blocker's filter lists, for the credits.
-    var filterLists: [FilterListInfo] { BlockerEngine.filterLists(manifest: filterManifest) }
+    let filterLists: [FilterListInfo]
 
-    var ruleCount: Int { BlockerEngine.ruleCount(for: settings, manifest: filterManifest) }
+    private(set) var ruleCount: Int
 
     var hostsUpToDate: Bool { hosts.installed && hosts.fingerprint == hostsExpected }
 
@@ -204,16 +209,42 @@ final class AdBlockModel {
         await refreshHosts()
     }
 
+    private struct HostsSnapshot: Sendable {
+        let stamp: String
+        let allowed: [String]
+        let status: HostsBlocker.Status
+        let expected: String
+        let count: Int
+    }
+    private var hostsSnapshot: HostsSnapshot?
+    private var hostsTask: (id: UUID, allowed: [String], task: Task<HostsSnapshot, Never>)?
+
     private func refreshHosts() async {
         let allowed = settings.allowedDomains
-        let (status, expected, count) = await Task.detached {
-            let text = (try? String(contentsOfFile: HostsBlocker.hostsPath, encoding: .utf8)) ?? ""
-            let names = HostsBlocker.names(allowed: allowed)
-            return (HostsBlocker.status(of: text), HostsBlocker.fingerprint(names), names.count)
-        }.value
-        hosts = status
-        hostsExpected = expected
-        hostsAvailable = count
+        let pending: (id: UUID, allowed: [String], task: Task<HostsSnapshot, Never>)
+        if let existing = hostsTask, existing.allowed == allowed {
+            pending = existing
+        } else {
+            let cached = hostsSnapshot
+            pending = (UUID(), allowed, Task.detached {
+                let list = HostsBlocker.bundledList?.resolvingSymlinksInPath()
+                let hostsStamp = FS.stamp(URL(filePath: HostsBlocker.hostsPath))
+                let stamp = (hostsStamp ?? UUID().uuidString) + "|" + (list?.path ?? "") + "|" + (list.flatMap(FS.stamp) ?? "")
+                if let cached, cached.stamp == stamp, cached.allowed == allowed { return cached }
+                let text = (try? String(contentsOfFile: HostsBlocker.hostsPath, encoding: .utf8)) ?? ""
+                let names = HostsBlocker.names(allowed: allowed, listURL: list)
+                return HostsSnapshot(stamp: stamp, allowed: allowed, status: HostsBlocker.status(of: text),
+                                     expected: HostsBlocker.fingerprint(names), count: names.count)
+            })
+            hostsTask = pending
+        }
+        let snapshot = await pending.task.value
+        guard hostsTask?.id == pending.id, settings.allowedDomains == allowed else { return }
+        hostsTask = nil
+        hostsSnapshot = snapshot
+        hosts = snapshot.status
+        hostsExpected = snapshot.expected
+        hostsAvailable = snapshot.count
     }
 
     /// Safari's Extensions settings, showing BigMac's content blocker (Safari shows the others beside it).
@@ -256,6 +287,8 @@ final class AdBlockModel {
             HostsBlocker.install(names: on ? HostsBlocker.names(allowed: allowed) : [])
         }.value
         message = problem
+        hostsSnapshot = nil
+        hostsTask = nil
         await refreshHosts()
     }
 }

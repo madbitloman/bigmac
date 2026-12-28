@@ -5,9 +5,11 @@ struct AuditView: View {
     enum Facet: Hashable { case level(RiskLevel), call(AuditVerdict.Call), dismissed }
 
     @Environment(AuditModel.self) private var model
+    @Environment(NetworkModel.self) private var network
     @State private var onlySuspicious = true
     @State private var facets: Set<Facet> = []
     @State private var expanded: Set<String> = []
+    @State private var query = ""
     /// At most one confirmation is open at a time: the removal sheet, a move-to-Trash dialog, or a quit dialog.
     enum Confirming {
         case remove(AuditItem, RemovalPlan)
@@ -35,6 +37,7 @@ struct AuditView: View {
         let levels = Set(facets.compactMap { if case .level(let l) = $0 { l } else { nil } })
         let calls = Set(facets.compactMap { if case .call(let c) = $0 { c } else { nil } })
         return model.report.observations
+            .filter { query.isEmpty || ($0.title + " " + $0.signals.joined(separator: " ") + " " + ($0.path?.path ?? "")).localizedCaseInsensitiveContains(query) }
             .filter { o in
                 let fp = model.isDismissed(o)
                 if facets.contains(.dismissed) { return fp }
@@ -63,22 +66,36 @@ struct AuditView: View {
                 .help("After collecting, send flagged items (redacted, opaque ids) to the model chosen in Settings: \(model.provider.title)")
             Button { Task { await model.triage() } } label: { ActionLabel("Ask AI", symbol: "sparkle") }
                 .buttonStyle(.ghost).disabled(model.busy || model.report.observations.isEmpty)
+            if !model.report.observations.isEmpty {
+                Button {
+                    copyText(model.markdownReport())
+                    message = "Copied redacted Markdown audit report to clipboard."
+                } label: { ActionLabel("Export", symbol: "doc.on.doc") }
+                .buttonStyle(.ghost).fixedSize()
+                .help("Copies a redacted Markdown summary of flagged findings to the clipboard.")
+            }
+            if model.scanning {
+                Button("Cancel") { model.cancel() }.buttonStyle(.ghost)
+            }
             Button { Task { await model.run() } } label: { ActionLabel("Run audit", key: "⌘R") }
                 .buttonStyle(.primary).keyboardShortcut("r").disabled(model.busy)
         } content: {
             CardColumn {
                 if let message { Callout(symbol: "info.circle", text: message, tint: Theme.blue, actionTitle: "Dismiss") { self.message = nil } }
-                if model.report.observations.isEmpty && !model.scanning {
+                if model.lastScan == nil && model.report.observations.isEmpty && !model.scanning {
                     EmptyState(symbol: "shield.lefthalf.filled", title: "No audit yet",
                                message: "A read-only sweep for fraud and malware footholds: persistence, unsigned processes, HTTPS interception, remote-access tools, browser and system extensions. Takes about 10 seconds.") {
                         Button { Task { await model.run() } } label: { ActionLabel("Run audit", key: "⌘R") }.buttonStyle(.primary)
                     }
                 } else {
                     summary
+                    if !model.report.observations.isEmpty {
+                        SearchField(text: $query, prompt: "Filter findings, signals or paths…")
+                    }
                     if visible.isEmpty {
                         EmptyState(symbol: "line.3.horizontal.decrease", title: "Nothing matches",
                                    message: "No items match the selected filters.") {
-                            Button { facets = [] } label: { ActionLabel("Clear filters") }.buttonStyle(.ghost)
+                            Button { facets = []; query = ""; onlySuspicious = false } label: { ActionLabel("Clear filters") }.buttonStyle(.ghost)
                         }
                     }
                     ForEach(AuditItem.Kind.allCases, id: \.self) { kind in
@@ -93,7 +110,16 @@ struct AuditView: View {
                         Card("Not covered", symbol: "info.circle") {
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(model.report.notes, id: \.self) { note in
-                                    Text(note).font(Theme.small).foregroundStyle(Theme.secondary).textSelection(.enabled)
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(note).font(Theme.small).foregroundStyle(Theme.secondary).textSelection(.enabled)
+                                        ForEach(["sudo profiles show", "sudo sfltool dumpbtm"].filter { note.contains($0) }, id: \.self) { command in
+                                            Button("Copy command", systemImage: "doc.on.doc") { copyText(command) }
+                                                .buttonStyle(.ghost).help(command)
+                                        }
+                                        if note.localizedCaseInsensitiveContains("Full Disk Access") {
+                                            Button("Open Settings", action: openFullDiskAccessSettings).buttonStyle(.ghost)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -108,7 +134,10 @@ struct AuditView: View {
             } cancel: { confirming = nil }
         }
         .confirmationDialog("Move \(trashTarget?.path?.lastPathComponent ?? "") to the Trash?", isPresented: dialog(trashTarget != nil)) {
-            Button("Move to Trash", role: .destructive) { if let t = trashTarget { message = model.trash(t) }; confirming = nil }
+            Button("Move to Trash", role: .destructive) {
+                if let target = trashTarget { Task { message = await model.trash(target) } }
+                confirming = nil
+            }
         } message: {
             Text("It stays in the Trash until you empty it. Already-running copies keep running until you log out or quit them.")
         }
@@ -126,6 +155,15 @@ struct AuditView: View {
         return Card("Findings", trailing: "\(model.report.observations.count) checked") {
             if !facets.isEmpty { Button("Show all") { facets = [] }.buttonStyle(.link) }
         } content: {
+            let urgent = levels.contains(.high) || calls.contains(.confirmed)
+            let review = levels.contains(.medium) || calls.contains(.needsValidation)
+            if !model.scanning {
+                Callout(symbol: urgent ? "exclamationmark.shield.fill" : "checkmark.shield.fill",
+                        text: urgent ? "High-risk or suspicious findings need attention" : review ? "Some findings need a closer look" : "No high-risk footholds found",
+                        tint: urgent ? Theme.red : review ? Theme.orange : Theme.green)
+                Text("Based on this on-demand audit. See Not covered for checks that could not run.")
+                    .font(Theme.small).foregroundStyle(Theme.secondary)
+            }
             HStack(spacing: 6) {
                 stat("High", levels.filter { $0 == .high }.count, Theme.red, .level(.high))
                 stat("Medium", levels.filter { $0 == .medium }.count, Theme.orange, .level(.medium))
@@ -157,6 +195,9 @@ struct AuditView: View {
                 HStack(spacing: 10) {
                     Pill(text: model.severity(o).label, tint: Theme.risk(model.severity(o))).frame(width: 74, alignment: .leading)
                     Text(o.title).fontWeight(.medium).lineLimit(1).foregroundStyle(fp ? Theme.secondary : Theme.text)
+                    if model.isNewFinding(o) {
+                        Pill(text: "New", tint: Theme.blue, dot: false)
+                    }
                     Text(verdict?.rationale ?? o.signals.joined(separator: " · "))
                         .font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(1)
                     Spacer(minLength: 8)
@@ -202,6 +243,19 @@ struct AuditView: View {
                 .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             HStack(spacing: 6) {
+                if o.id == "posture:firewall" || o.id == "posture:stealth", model.severity(o) > .none {
+                    Button {
+                        Task {
+                            await network.applyAppFirewall(enabled: true, stealth: true)
+                            message = network.filterMessage
+                        }
+                    } label: { ActionLabel("Enable Firewall & Stealth", symbol: "lock.shield") }
+                    .buttonStyle(.ghost).disabled(network.filterBusy)
+                }
+                if let settingsURL = settingsDeepLink(for: o) {
+                    Button { NSWorkspace.shared.open(settingsURL) } label: { ActionLabel("Open Settings", symbol: "gearshape") }
+                        .buttonStyle(.ghost)
+                }
                 if let url = o.path { Button { revealInFinder(url) } label: { ActionLabel("Reveal", symbol: "folder") }.buttonStyle(.ghost) }
                 if o.kind == .persistence, let url = o.path, url.pathExtension == "plist" {
                     Button { startRemoval(o) } label: { ActionLabel("Remove…", symbol: "trash") }.buttonStyle(.ghost).disabled(model.busy)
@@ -243,6 +297,23 @@ struct AuditView: View {
     private func copy(_ o: AuditItem) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(([o.title] + o.evidence + o.signals).joined(separator: "\n"), forType: .string)
+    }
+
+    private func settingsDeepLink(for o: AuditItem) -> URL? {
+        switch o.id {
+        case "posture:filevault":
+            URL(string: "x-apple.systempreferences:com.apple.preference.security?FDE")
+        case "posture:firewall", "posture:stealth":
+            URL(string: "x-apple.systempreferences:com.apple.preference.security?Firewall")
+        case "posture:com.openssh.sshd", "posture:com.apple.screensharing":
+            URL(string: "x-apple.systempreferences:com.apple.Sharing-Settings.extension")
+        case "interception:proxy", "interception:dns":
+            URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension")
+        case "interception:profiles", "interception:mdm":
+            URL(string: "x-apple.systempreferences:com.apple.Profiles-Settings.extension")
+        default:
+            nil
+        }
     }
 }
 

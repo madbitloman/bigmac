@@ -2,30 +2,70 @@ import SwiftUI
 
 /// The Settings window (BigMac > Settings…, ⌘,): standard tabs of grouped forms, like System Settings.
 struct SettingsView: View {
+    private enum Tab: String, CaseIterable { case general = "General", triage = "AI Triage", jev = "TypeSafe Jev" }
+    @State private var tab = Tab.general
     var body: some View {
-        TabView {
-            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
-            TriageSettings().tabItem { Label("AI Triage", systemImage: "sparkle") }
-            JevSettingsTab().tabItem { Label("TypeSafe Jev", systemImage: "brain") }
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                ForEach(Tab.allCases, id: \.self) { item in
+                    Button { tab = item } label: {
+                        Label(item.rawValue, systemImage: item == .general ? "gearshape" : item == .triage ? "sparkle" : "brain")
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .foregroundStyle(tab == item ? Theme.accent : Theme.text)
+                            .background(tab == item ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    }.buttonStyle(.plain).accessibilityAddTraits(tab == item ? [.isSelected] : [])
+                }
+            }.padding(12)
+            Divider()
+            switch tab {
+            case .general: GeneralSettings()
+            case .triage: TriageSettings()
+            case .jev: JevSettingsTab()
+            }
         }
         .frame(width: 620)
-        .frame(minHeight: 380)
+        .frame(minHeight: 520)
     }
 }
 
 private struct GeneralSettings: View {
     @AppStorage("showMenuBar") private var showMenuBar = true
+    @State private var fullDiskAccess = FS.hasFullDiskAccess
 
     var body: some View {
         Form {
-            Section {
+            Section("Menu Bar") {
                 Toggle(isOn: $showMenuBar) {
                     Text("Show BigMac in the menu bar")
                     Text("Quick scans and a Mac summary. Closing the window keeps BigMac in the menu bar.")
                 }
             }
+            Section("Permissions") {
+                LabeledContent("Full Disk Access") {
+                    Pill(text: fullDiskAccess ? "Granted" : "Not granted", tint: fullDiskAccess ? Theme.green : Theme.orange)
+                }
+                Text("Unlocks protected caches, Mail data and other restricted folders for a more complete scan. BigMac reads them only when you ask.")
+                    .font(Theme.small).foregroundStyle(Theme.secondary)
+                HStack {
+                    Button("Open System Settings", action: openFullDiskAccessSettings)
+                    Button("Refresh") { fullDiskAccess = FS.hasFullDiskAccess }
+                }
+            }
+            Section("About BigMac") {
+                HStack(spacing: 12) {
+                    LogoBadge(size: 42)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("BigMac \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0")").font(.headline)
+                        Text("Local first. No automatic scans or background daemons. Optional AI sends data only when enabled; details are in each AI tab.")
+                            .font(Theme.small).foregroundStyle(Theme.secondary)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            fullDiskAccess = FS.hasFullDiskAccess
+        }
     }
 }
 

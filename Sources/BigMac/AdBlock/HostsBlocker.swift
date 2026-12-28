@@ -18,7 +18,7 @@ enum HostsBlocker {
         }
     }
 
-    struct Status: Equatable {
+    struct Status: Equatable, Sendable {
         var installed = false
         var entries = 0
         /// Fingerprint of the installed names, to tell whether the block matches the current settings.
@@ -31,6 +31,33 @@ enum HostsBlocker {
     /// The bundled StevenBlack list plus the built-in ad, tracker, pop-up and cookie-notice servers, minus the
     /// allowed sites and their subdomains. Every name is re-validated here, whatever the file says.
     static func names(allowed: [String], listURL: URL? = bundledList) -> [String] {
+        let names = baseCache.names(listURL: listURL)
+        let allowed = allowed.map { $0.lowercased() }.filter(isServerName)
+        guard !allowed.isEmpty else { return names }
+        return names.filter { name in !allowed.contains { name == $0 || name.hasSuffix("." + $0) } }
+    }
+
+    private static let baseCache = BaseCache()
+
+    private final class BaseCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String: (stamp: String?, names: [String])] = [:]
+
+        func names(listURL: URL?) -> [String] {
+            let url = listURL?.resolvingSymlinksInPath().standardizedFileURL
+            let key = url?.path ?? "<built-in>"
+            let stamp = url.flatMap(FS.stamp)
+            return lock.withLock {
+                if let hit = entries[key], hit.stamp == stamp { return hit.names }
+                let names = HostsBlocker.loadBase(url)
+                if entries.count >= 8 { entries.removeAll() }
+                entries[key] = (stamp, names)
+                return names
+            }
+        }
+    }
+
+    private static func loadBase(_ listURL: URL?) -> [String] {
         var names = Set<String>()
         if let listURL, let text = try? String(contentsOf: listURL, encoding: .utf8) {
             for line in text.split(whereSeparator: \.isNewline) where !line.hasPrefix("#") {
@@ -40,27 +67,40 @@ enum HostsBlocker {
         for name in BlockerEngine.hostsDomains {
             names.insert(name.lowercased())
         }
-        // Allowed sites are saved as bare lowercase domains already; anything else here is ignored.
-        let allowed = allowed.map { $0.lowercased() }.filter(isServerName)
-        return names.filter { name in
-            isServerName(name) && !allowed.contains { name == $0 || name.hasSuffix("." + $0) }
-        }.sorted()
+        return names.filter(isServerName).sorted()
     }
 
     /// A name that may go after `0.0.0.0` in /etc/hosts: at most 253 characters, two or more labels separated by
     /// dots, each 1 to 63 of a-z, 0-9 and hyphens (never first or last), and a letter in the last label, so it's
     /// never an address. Anything else (spaces, newlines, upper case, a trailing dot) is refused.
+    /// Zero-allocation single-pass UTF-8 byte scan (motivated by the Blood vs Swift benchmark).
     static func isServerName(_ name: String) -> Bool {
-        let bytes = Array(name.utf8)
-        guard bytes.count <= 253 else { return false }
-        let labels = bytes.split(separator: UInt8(ascii: "."), omittingEmptySubsequences: false)
-        guard labels.count >= 2, let last = labels.last, last.contains(where: { (UInt8(ascii: "a")...UInt8(ascii: "z")).contains($0) })
-        else { return false }
-        return labels.allSatisfy { label in
-            (1...63).contains(label.count)
-                && label.first != UInt8(ascii: "-") && label.last != UInt8(ascii: "-")
-                && label.allSatisfy { (UInt8(ascii: "a")...UInt8(ascii: "z")).contains($0) || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) || $0 == UInt8(ascii: "-") }
+        let utf8 = name.utf8
+        let count = utf8.count
+        guard count > 0, count <= 253 else { return false }
+        var labels = 0
+        var labelLen = 0
+        var curHasAlpha = false
+        var prev: UInt8 = 0
+        for b in utf8 {
+            if b == 46 { // '.'
+                guard labelLen > 0, labelLen <= 63, prev != 45 else { return false }
+                labels += 1
+                labelLen = 0
+                curHasAlpha = false
+            } else {
+                if labelLen == 0, b == 45 { return false } // leading '-'
+                let isLower = b >= 97 && b <= 122
+                let isDigit = b >= 48 && b <= 57
+                guard isLower || isDigit || b == 45 else { return false }
+                if isLower { curHasAlpha = true }
+                labelLen += 1
+            }
+            prev = b
         }
+        guard labelLen > 0, labelLen <= 63, prev != 45 else { return false }
+        labels += 1
+        return labels >= 2 && curHasAlpha
     }
 
     /// Resources/hosts-blocklist.txt in the app bundle, or in the checkout for unbundled debug runs.
@@ -144,17 +184,20 @@ enum HostsBlocker {
         return [
             "set -e",
             "S=$(/usr/bin/mktemp -d /private/var/tmp/bigmac-hosts.XXXXXX)",
-            "trap '/bin/rm -rf \"$S\"' EXIT",
+            "T=$(/usr/bin/mktemp \"$(/usr/bin/dirname \(h))/.bigmac-hosts.XXXXXX\")",
+            "trap '/bin/rm -rf \"$S\" \"$T\"' EXIT",
+            "[ ! -L \(h) ] || exit 1",
             "/bin/cat < \(q(blockFile)) > \"$S/block\"",
             "[ \"$(/usr/bin/shasum -a 256 \"$S/block\" | /usr/bin/cut -d ' ' -f 1)\" = \(q(hash)) ] || exit 1",
             "B=$(/usr/bin/grep -c \(q("^" + beginPrefix)) \(h) || true)",
             "E=$(/usr/bin/grep -cx \(q(endLine)) \(h) || true)",
             "[ \"$B\" = \"$E\" ] || exit 1",
             "[ \"$B\" -le 1 ] || exit 1",
-            "/usr/bin/awk \(q(awkProgram)) \(h) > \"$S/hosts\"",
-            "/bin/cat \"$S/block\" >> \"$S/hosts\"",
-            // cat into the existing file keeps its owner (root:wheel) and mode (0644).
-            "/bin/cat \"$S/hosts\" > \(h)",
+            "/usr/bin/awk \(q(awkProgram)) \(h) > \"$T\"",
+            "/bin/cat \"$S/block\" >> \"$T\"",
+            "/bin/chmod 0644 \"$T\"",
+            // Atomic rename on the same filesystem avoids exposing a half-written /etc/hosts to resolvers.
+            "/bin/mv -f \"$T\" \(h)",
         ] + (flush ? ["/usr/bin/dscacheutil -flushcache", "/usr/bin/killall -HUP mDNSResponder || true"] : [])
     }
 

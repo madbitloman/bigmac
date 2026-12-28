@@ -6,22 +6,33 @@ struct CleanView: View {
     @State private var confirm = false
     @State private var collapsed: Set<JunkCategory> = []
     @State private var showAll: Set<JunkCategory> = []
+    @State private var query = ""
+    @State private var filter = "All"
     private let pageSize = 50
 
     var body: some View {
-        PaneView(title: "Smart Clean", status: model.status, busy: model.scanning) {
-            Button { Task { await model.askJev(jev.client!) } } label: { ActionLabel("Ask Jev", symbol: "brain") }
+        PaneView(title: "Smart Clean", status: model.status, busy: model.scanning,
+                 progress: Double(model.completedCategories) / Double(max(1, model.totalCategories)), cancel: model.cancelScan) {
+            if let client = jev.client {
+            Button { Task { await model.askJev(client) } } label: { ActionLabel("Ask Jev", symbol: "brain") }
                 .buttonStyle(.ghost)
                 .disabled(jev.client == nil || model.allItems.isEmpty || model.busy)
                 .help("Sends item paths to TypeSafe Jev to judge which are safe to delete")
+            }
             Button { model.selectRecommended() } label: { ActionLabel("Select safe") }
-                .buttonStyle(.ghost).disabled(model.allItems.isEmpty)
+                .buttonStyle(.ghost).disabled(model.allItems.isEmpty || model.busy)
             Button { Task { await model.scan() } } label: { ActionLabel("Scan", key: "⌘R") }
-                .buttonStyle(.ghost).keyboardShortcut("r").disabled(model.busy)
+                .buttonStyle(ScanButtonStyle(primary: model.selected.isEmpty)).keyboardShortcut("r").disabled(model.busy)
+            if !model.selected.isEmpty {
             Button { confirm = true } label: { ActionLabel(model.selected.isEmpty ? "Trash" : "Trash \(model.selectedBytes.bytes)", symbol: "trash") }
-                .buttonStyle(.primary).disabled(model.selected.isEmpty || model.busy)
+                .buttonStyle(.danger).disabled(model.busy)
+            }
         } content: {
             CardColumn {
+                if let summary = model.lastCleanedSummary {
+                    Callout(symbol: "checkmark.circle.fill", text: summary, tint: Theme.green, actionTitle: "Open Trash",
+                            dismiss: { model.lastCleanedSummary = nil }) { NSWorkspace.shared.open(FS.trashDir) }
+                }
                 if model.anyDenied { FDACallout() }
                 if model.results.isEmpty && !model.scanning {
                     EmptyState(symbol: "sparkles", title: "Nothing scanned yet",
@@ -30,8 +41,13 @@ struct CleanView: View {
                     }
                 } else {
                     summary
+                    filterBar
+                    if !model.allItems.isEmpty && !model.allItems.contains(where: matches) {
+                        Callout(symbol: "line.3.horizontal.decrease.circle", text: "No items match these filters.", tint: Theme.secondary,
+                                actionTitle: "Clear filters") { query = ""; filter = "All" }
+                    }
                     ForEach(JunkCategory.allCases) { category in
-                        if let result = model.results[category], !result.items.isEmpty || result.note != nil {
+                        if let result = model.results[category], result.items.contains(where: matches) || result.note != nil && query.isEmpty && filter == "All" {
                             card(category, result)
                         }
                     }
@@ -45,6 +61,34 @@ struct CleanView: View {
         }
     }
 
+    private var filterBar: some View {
+        VStack(spacing: 10) {
+            SearchField(text: $query, prompt: "Filter items or paths…")
+            FlowLayout {
+                ForEach(["All", "Safe", "Review", "Selected"], id: \.self) { value in
+                    FilterChip(title: value, isOn: Binding(get: { filter == value }, set: { _ in filter = value }))
+                }
+                if model.results.count > 1 {
+                    Button(collapsed.isEmpty ? "Collapse all" : "Expand all") {
+                        collapsed = collapsed.isEmpty ? Set(JunkCategory.allCases) : []
+                    }.buttonStyle(.ghost)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func matches(_ item: JunkItem) -> Bool {
+        let matchesQuery = query.isEmpty || (item.displayPath + " " + (item.detail ?? "")).localizedCaseInsensitiveContains(query)
+        let safe = !item.needsReview && item.blocked == nil && (model.jev[item.url]?.value ?? 1) >= 0.5
+        return matchesQuery && (filter == "All" || filter == "Safe" && safe || filter == "Review" && item.needsReview
+                               || filter == "Selected" && model.selected.contains(item.url))
+    }
+
+    private func toggle(_ item: JunkItem) {
+        guard item.blocked == nil, !model.busy else { return }
+        if model.selected.contains(item.url) { model.selected.remove(item.url) } else { model.selected.insert(item.url) }
+    }
+
     private var found: [(JunkCategory, Int64)] {
         JunkCategory.allCases.compactMap { c in model.results[c].flatMap { $0.total > 0 ? (c, $0.total) : nil } }
     }
@@ -56,12 +100,12 @@ struct CleanView: View {
 
     /// Total found, split by category like the Memory card.
     private var summary: some View {
-        let total = found.reduce(0) { $0 + $1.1 }
+        let total = model.totalBytes
         return Card("Found") {
             HStack(spacing: 28) {
                 BigStat("Reclaimable", total.bytes, Palette.free)
                 BigStat("Selected", model.selected.isEmpty ? "–" : model.selectedBytes.bytes, model.selected.isEmpty ? Theme.tertiary : Theme.accent)
-                BigStat("Items", "\(model.allItems.count)", Theme.text)
+                BigStat("Items", "\(model.itemCount)", Theme.text)
                 Spacer(minLength: 0)
             }
             StackedBar(parts: found.map { (Double($0.1), color($0.0)) }, total: Double(max(total, 1)))
@@ -74,9 +118,9 @@ struct CleanView: View {
     private func card(_ category: JunkCategory, _ result: CategoryResult) -> some View {
         let open = !collapsed.contains(category)
         return Card(category.title, symbol: category.symbol,
-                    trailing: "\(result.items.count) items · \(result.total.bytes)") {
+                    trailing: "\(result.items.filter(matches).count) items · \(result.items.filter(matches).reduce(0) { $0 + $1.size }.bytes)") {
             if !result.items.isEmpty {
-                Button(allSelected(result) ? "Deselect" : "Select all") { toggleAll(result) }.buttonStyle(.link)
+                Button(allSelected(result) ? "Deselect" : "Select all") { toggleAll(result) }.buttonStyle(.link).disabled(model.busy)
             }
             Button {
                 if open { collapsed.insert(category) } else { collapsed.remove(category) }
@@ -93,18 +137,19 @@ struct CleanView: View {
 
     @ViewBuilder
     private func rows(_ category: JunkCategory, _ result: CategoryResult) -> some View {
-        let shown = showAll.contains(category) ? result.items : Array(result.items.prefix(pageSize))
+        let filtered = result.items.filter(matches)
+        let shown = showAll.contains(category) ? filtered : Array(filtered.prefix(pageSize))
         ForEach(shown) { item in
             Row(selected: model.selected.contains(item.url)) {
                 CheckBox(isOn: Binding(
                     get: { model.selected.contains(item.url) },
                     set: { on in if on { model.selected.insert(item.url) } else { model.selected.remove(item.url) } }
-                ), disabled: item.blocked != nil)
+                ), disabled: item.blocked != nil || model.busy)
                 .help(item.blocked ?? "")
                 VStack(alignment: .leading, spacing: 2) {
                     if item.docker == nil {
-                        HStack(spacing: 8) {
-                            Text(item.url.lastPathComponent).lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.url.lastPathComponent).fontWeight(.medium).lineLimit(1)
                             Text(FS.tildePath(item.url.deletingLastPathComponent())).monoSecondary().lineLimit(1).truncationMode(.middle)
                         }
                     } else {
@@ -123,22 +168,28 @@ struct CleanView: View {
                         : Pill(text: "keep \(Int((1 - v.value) * 100))%", tint: Theme.red)
                 }
                 Text(item.size.bytes).monoSecondary().frame(width: 72, alignment: .trailing)
+                if item.docker == nil {
+                    HoverActions {
+                        Button { revealInFinder(item.url) } label: { Image(systemName: "folder") }.help("Reveal in Finder")
+                    }
+                }
             }
+            .onTapGesture { toggle(item) }
             .contextMenu { if item.docker == nil { Button("Reveal in Finder") { revealInFinder(item.url) } } }
         }
-        if result.items.count > shown.count {
+        if filtered.count > shown.count {
             HStack(spacing: 8) {
-                ShowMore(hidden: result.items.count - shown.count) { showAll.insert(category) }
-                Text("Select all still covers every item").font(Theme.small).foregroundStyle(Theme.tertiary).padding(.top, 6)
+                ShowMore(hidden: filtered.count - shown.count) { showAll.insert(category) }
+                Text("Select all covers matching items").font(Theme.small).foregroundStyle(Theme.tertiary).padding(.top, 6)
             }
             .padding(.horizontal, 10)
         }
     }
 
-    private func allSelected(_ r: CategoryResult) -> Bool { r.items.allSatisfy { $0.blocked != nil || model.selected.contains($0.url) } }
+    private func allSelected(_ r: CategoryResult) -> Bool { r.items.filter(matches).allSatisfy { $0.blocked != nil || model.selected.contains($0.url) } }
 
     private func toggleAll(_ r: CategoryResult) {
-        let urls = Set(r.items.filter { $0.blocked == nil }.map(\.url))
+        let urls = Set(r.items.filter { $0.blocked == nil && matches($0) }.map(\.url))
         if allSelected(r) { model.selected.subtract(urls) } else { model.selected.formUnion(urls) }
     }
 

@@ -64,8 +64,30 @@ struct PrimaryButtonStyle: PrimitiveButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         Button(configuration)
-            .buttonStyle(.borderedProminent)
-            .tint(tint)
+            .buttonStyle(AccentButtonStyle(tint: tint ?? Theme.accent))
+    }
+}
+
+/// Explicit fill keeps the primary action identifiable in inactive windows, too.
+private struct AccentButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    let tint: Color
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .medium))
+            .padding(.horizontal, 11).padding(.vertical, 5)
+            .foregroundStyle(.white.opacity(enabled ? 1 : 0.65))
+            .background(tint.opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.35),
+                        in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.12)))
+    }
+}
+
+struct ScanButtonStyle: PrimitiveButtonStyle {
+    var primary: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        if primary { Button(configuration).buttonStyle(.primary) }
+        else { Button(configuration).buttonStyle(.ghost) }
     }
 }
 
@@ -146,6 +168,8 @@ struct PaneView<Actions: View, Content: View>: View {
     let title: String
     let status: String
     var busy = false
+    var progress: Double? = nil
+    var cancel: (() -> Void)? = nil
     @ViewBuilder var actions: Actions
     @ViewBuilder var content: Content
 
@@ -161,6 +185,17 @@ struct PaneView<Actions: View, Content: View>: View {
                 HStack(spacing: 8) { actions }
             }
             .padding(.horizontal, Theme.gutter).padding(.top, 6).padding(.bottom, 18)
+            if busy, let progress {
+                VStack(spacing: 6) {
+                    ProgressView(value: min(1, max(0, progress))).progressViewStyle(.linear)
+                    HStack {
+                        Text(status).font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(1)
+                        Spacer()
+                        if let cancel { Button("Cancel", action: cancel).buttonStyle(.ghost) }
+                    }
+                }
+                .padding(.horizontal, Theme.gutter).padding(.bottom, 14)
+            }
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -188,17 +223,21 @@ struct CardColumn<Content: View>: View {
 
 /// One row in a card's list. No separators; the selection is a soft rounded highlight.
 struct Row<Content: View>: View {
+    @State private var hovered = false
     var selected = false
     @ViewBuilder var content: Content
 
     var body: some View {
         HStack(spacing: 10) { content }
+            .environment(\.rowHovered, hovered)
             .font(Theme.body).foregroundStyle(Theme.text)
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(minHeight: 38)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(selected ? Theme.selected : hovered ? Theme.text.opacity(0.04) : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovered)
     }
 }
 
@@ -236,6 +275,7 @@ struct Callout: View {
     let text: String
     var tint: Color = Theme.orange
     var actionTitle: String?
+    var dismiss: (() -> Void)? = nil
     var action: (() -> Void)?
 
     var body: some View {
@@ -244,6 +284,7 @@ struct Callout: View {
             Text(text).font(Theme.small).foregroundStyle(Theme.text).textSelection(.enabled)
             Spacer()
             if let actionTitle, let action { Button(actionTitle, action: action).buttonStyle(.ghost) }
+            if let dismiss { Button("Dismiss", action: dismiss).buttonStyle(.borderless) }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -265,6 +306,86 @@ extension View {
 
 func revealInFinder(_ url: URL) {
     NSWorkspace.shared.activateFileViewerSelecting([url])
+}
+
+func openFullDiskAccessSettings() {
+    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+}
+
+func copyText(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+}
+
+struct SearchField: View {
+    @Binding var text: String
+    let prompt: String
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondary)
+            TextField(prompt, text: $text).textFieldStyle(.plain).accessibilityLabel(prompt)
+            if !text.isEmpty {
+                Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(Theme.secondary).help("Clear search")
+                    .accessibilityLabel("Clear search")
+            }
+        }
+        .font(Theme.small).padding(9)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border.opacity(0.65)))
+    }
+}
+
+/// Measures and places chips with the same wrapping rule, including unspecified-width proposals.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (CGSize, [CGPoint]) {
+        var x: CGFloat = 0, y: CGFloat = 0, height: CGFloat = 0, used: CGFloat = 0
+        var points: [CGPoint] = []
+        for view in subviews {
+            let size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if x > 0 && x + size.width > width { x = 0; y += height + spacing; height = 0 }
+            points.append(CGPoint(x: x, y: y))
+            used = max(used, x + size.width)
+            x += size.width + spacing
+            height = max(height, size.height)
+        }
+        return (CGSize(width: used, height: y + height), points)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width ?? .infinity).0
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let points = arrange(subviews, width: bounds.width).1
+        for (index, view) in subviews.enumerated() {
+            view.place(at: CGPoint(x: bounds.minX + points[index].x, y: bounds.minY + points[index].y),
+                       proposal: ProposedViewSize(width: bounds.width, height: nil))
+        }
+    }
+}
+
+private struct RowHoveredKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var rowHovered: Bool {
+        get { self[RowHoveredKey.self] }
+        set { self[RowHoveredKey.self] = newValue }
+    }
+}
+
+/// Revealed on hover or keyboard focus without shifting the row.
+struct HoverActions<Content: View>: View {
+    @Environment(\.rowHovered) private var hovered
+    @FocusState private var focused: Bool
+    @ViewBuilder var content: Content
+    var body: some View {
+        HStack(spacing: 6) { content }.buttonStyle(.borderless).foregroundStyle(Theme.secondary)
+            .focused($focused).opacity(hovered || focused ? 1 : 0.25)
+            .animation(.easeOut(duration: 0.12), value: hovered)
+    }
 }
 
 extension View {

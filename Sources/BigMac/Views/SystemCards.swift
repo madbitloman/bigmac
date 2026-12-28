@@ -5,16 +5,18 @@ import SwiftUI
 
 struct SummaryCard: View {
     @Environment(SystemStats.self) private var stats
+    @Environment(\.cardStyle) private var style
 
     var body: some View {
+        let diameter: CGFloat = style == .panel ? 88 : 108
         Card("Summary") {
             HStack(spacing: 22) {
                 ZStack {
-                    Ring(value: stats.cpu, color: Palette.cpu, diameter: 124)
-                    Ring(value: stats.memory.pressure, color: Palette.ram, diameter: 96)
-                    Ring(value: stats.disk.fraction, color: Palette.ssd, diameter: 68)
+                    Ring(value: stats.cpu, color: Palette.cpu, diameter: diameter, width: style == .panel ? 7 : 10)
+                    Ring(value: stats.memory.pressure, color: Palette.ram, diameter: diameter * 0.77, width: style == .panel ? 7 : 10)
+                    Ring(value: stats.disk.fraction, color: Palette.ssd, diameter: diameter * 0.55, width: style == .panel ? 7 : 10)
                 }
-                .frame(width: 124, height: 124)
+                .frame(width: diameter, height: diameter)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 18) {
                         BigStat("CPU", Format.percent(stats.cpu), Palette.cpu)
@@ -28,7 +30,7 @@ struct SummaryCard: View {
                 Spacer(minLength: 0)
             }
             CPUBars(history: stats.cpuHistory)
-                .frame(height: 44)
+                .frame(height: style == .panel ? 20 : 44)
             HStack(spacing: 14) {
                 Legend(Palette.user, "User", Format.percent(stats.cpuUser))
                 Legend(Palette.system, "System", Format.percent(stats.cpuSystem))
@@ -62,7 +64,7 @@ struct DiskCard: View {
 
     var body: some View {
         let d = stats.disk
-        let cleanable = junk.allItems.reduce(0) { $0 + $1.size } + duplicates.wasted
+        let cleanable = junk.totalBytes + duplicates.wasted
         Card("Macintosh HD", trailing: "\(d.available.bytes) free of \(d.total.bytes)") {
             // Used space, with the part BigMac found reclaimable shown in green at its end.
             StackedBar(parts: [(Double(max(0, d.used - cleanable)), Palette.ssd), (Double(min(cleanable, d.used)), Palette.free)],

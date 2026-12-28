@@ -7,6 +7,231 @@ import WebKit
 /// Headless checks: `BigMac --selftest <fixture-dir> [--jev] [--bedrock]`.
 /// Only writes inside the fixture dir; scans of the real home folder are read-only.
 enum SelfTest {
+    /// Isolated fixtures for the concurrency engine; no changes to installed apps or user data.
+    static func engineChecks(in parent: URL) async -> [(Bool, String)] {
+        var checks: [(Bool, String)] = []
+        func check(_ value: Bool, _ label: String) { checks.append((value, label)) }
+        let fm = FileManager.default
+        let root = parent.appending(path: "engine-checks")
+        try! fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let tree = root.appending(path: "sizes"), nested = tree.appending(path: "nested")
+        try! fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        let file = nested.appending(path: "data")
+        try! Data(repeating: 17, count: 16_385).write(to: file)
+        let sparse = tree.appending(path: "sparse")
+        fm.createFile(atPath: sparse.path, contents: nil)
+        let handle = try! FileHandle(forWritingTo: sparse)
+        try! handle.truncate(atOffset: 8 * 1024 * 1024)
+        try! handle.close()
+        let link = tree.appending(path: "link")
+        try! fm.createSymbolicLink(at: link, withDestinationURL: nested)
+        let newest = Date(timeIntervalSince1970: 1_900_000_000)
+        try! fm.setAttributes([.modificationDate: newest], ofItemAtPath: file.path)
+        func allocated(_ url: URL) -> Int64 { var st = stat(); return lstat(url.path, &st) == 0 ? Int64(st.st_blocks) * 512 : -1 }
+        let expected = [tree, nested, file, sparse].reduce(Int64(0)) { $0 + allocated($1) }
+        let sized = FS.sizeAndLastWrite(of: tree)
+        check(sized.bytes == expected && !sized.denied && sized.lastWrite == newest,
+              "POSIX tree size includes directory blocks, excludes links, and records latest write")
+        check(FS.allocatedSize(of: file).bytes == allocated(file)
+              && FS.allocatedSize(of: sparse).bytes == allocated(sparse), "single-file and sparse sizes use allocated blocks")
+        check(FS.allocatedSize(of: tree).bytes == sized.bytes
+              && FS.sizeAndLastWrite(of: tree, maxEntriesForDate: 1).bytes == expected,
+              "size-only and bounded-date walks still size the complete tree")
+        let linked = FS.sizeAndLastWrite(of: link)
+        check(linked.bytes == 0 && linked.lastWrite == nil && !linked.denied
+              && FS.allocatedSize(of: link).bytes == 0, "root symlinks refused by both sizing APIs")
+        check(FS.allocatedSize(of: root.appending(path: "missing")).denied, "missing root reports denied")
+        let denied = root.appending(path: "unreadable")
+        try! fm.createDirectory(at: denied, withIntermediateDirectories: true)
+        chmod(denied.path, 0)
+        let deniedResult = FS.sizeAndLastWrite(of: denied)
+        chmod(denied.path, 0o700)
+        check(geteuid() == 0 || deniedResult.denied, "unreadable directory reports denied (non-root)")
+
+        let appsRoot = root.appending(path: "Applications")
+        let app = appsRoot.appending(path: "Vendor/Fixture.app")
+        try! fm.createDirectory(at: app.appending(path: "Contents"), withIntermediateDirectories: true)
+        let plist = try! PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "org.bigmac.fixture", "CFBundleName": "Fixture"], format: .xml, options: 0)
+        try! plist.write(to: app.appending(path: "Contents/Info.plist"))
+        try! fm.createSymbolicLink(at: appsRoot.appending(path: "Alias.app"), withDestinationURL: app)
+        check(AppScanner.installedBundleIDs(in: [appsRoot]) == ["org.bigmac.fixture"],
+              "lightweight bundle discovery reads one-level Info.plist and skips symlink bundles")
+        let idsStart = Date()
+        let installed = AppScanner.installedBundleIDs()
+        print(String(format: "TIMING installedBundleIDs: %.3f s (%d IDs)", Date().timeIntervalSince(idsStart), installed.count))
+        check(!installed.isEmpty && installed.allSatisfy { $0.contains(".") }, "lightweight discovery returns real installed bundle IDs")
+
+        let duplicates = root.appending(path: "duplicates")
+        try! fm.createDirectory(at: duplicates, withIntermediateDirectories: true)
+        let data = Data(repeating: 42, count: 512 * 1024)
+        var middle = data; middle[data.count / 2] = 43
+        var end = data; end[data.count - 1] = 43
+        var outsideSample = data; outsideSample[96 * 1024] = 43
+        for (name, contents) in [("a", data), ("b", data), ("middle", middle), ("end", end), ("outside", outsideSample)] {
+            try! contents.write(to: duplicates.appending(path: name))
+        }
+        let a = duplicates.appending(path: "a"), b = duplicates.appending(path: "b")
+        let sample = DuplicateFinder.sampledHash(a, size: Int64(data.count))
+        check(sample != nil && sample == DuplicateFinder.sampledHash(b, size: Int64(data.count))
+              && sample != DuplicateFinder.sampledHash(duplicates.appending(path: "middle"), size: Int64(data.count))
+              && sample != DuplicateFinder.sampledHash(duplicates.appending(path: "end"), size: Int64(data.count)),
+              "512 KB sampled hash distinguishes identical headers with changed middle/end")
+        check(sample == DuplicateFinder.sampledHash(duplicates.appending(path: "outside"), size: Int64(data.count)),
+              "fixture outside sampled regions reaches full-hash comparison")
+        let groups = DuplicateFinder.find(roots: [duplicates], minSize: 1)
+        check(groups.count == 1 && Set(groups[0].files.map(FS.key)) == Set([a, b].map(FS.key)) && groups[0].dates.count == 2,
+              "full hash rejects unsampled differences, keeps true copies and precomputes dates (\(groups.map { $0.files.map(\.lastPathComponent) }), dates \(groups.first?.dates.count ?? 0))")
+
+        let signChecks = ScanCounter(), identityChecks = ScanCounter()
+        let cache = SignatureCache(check: { path in
+            _ = signChecks.increment()
+            return SignatureCache.check(path)
+        }, identify: { path in
+            _ = identityChecks.increment()
+            return SignatureCache.identity(path)
+        })
+        let resolved = await ScanWork.asyncMap(Array(0..<16), workers: 8) { index in
+            let path = index.isMultiple(of: 2) ? "/usr/bin/curl" : "/bin/ls"
+            async let signer = cache.signer(for: path)
+            async let identity = cache.identity(for: path)
+            return await (path, signer, identity)
+        }
+        check(resolved.count == 16 && resolved.allSatisfy { $0.1 == .apple && $0.2 != nil }
+              && Set(resolved.filter { $0.0 == "/usr/bin/curl" }.compactMap { $0.2 }).count == 1,
+              "concurrent signature and identity lookups agree for shared and distinct binaries")
+        check(signChecks.count == 2 && identityChecks.count == 2, "same-path signature and identity requests coalesce onto one task")
+        let firstID = await cache.identity(for: file.path)
+        try! Data(repeating: 18, count: 16_385).write(to: file)
+        let nextID = await cache.identity(for: file.path)
+        check(firstID != nil && nextID != nil && firstID != nextID, "identity cache invalidates a modified same-size file")
+
+        let launchDir = root.appending(path: "LaunchAgents")
+        try! fm.createDirectory(at: launchDir, withIntermediateDirectories: true)
+        let launchFile = launchDir.appending(path: "fixture.plist")
+        let launchData = try! PropertyListSerialization.data(fromPropertyList: ["Label": "org.bigmac.fixture", "Program": "/usr/bin/true"], format: .xml, options: 0)
+        try! launchData.write(to: launchFile)
+        let persistence = await HostAudit.persistence(cache, directories: [launchDir])
+        check(persistence.contains { $0.path.map(FS.key) == FS.key(launchFile) && $0.title == "org.bigmac.fixture" },
+              "parallel persistence collector retains every discovered launch plist")
+
+        let list = root.appending(path: "hosts.txt")
+        try! "one.fixture.example\nunsafe host\n".write(to: list, atomically: true, encoding: .utf8)
+        let base = HostsBlocker.names(allowed: [], listURL: list)
+        check(base.contains("one.fixture.example") && !HostsBlocker.names(allowed: ["fixture.example"], listURL: list).contains("one.fixture.example"),
+              "cached hosts list still filters allowed parent domains")
+        try! "two.fixture.example\n".write(to: list, atomically: true, encoding: .utf8)
+        let changed = HostsBlocker.names(allowed: [], listURL: list)
+        check(changed.contains("two.fixture.example") && !changed.contains("one.fixture.example"), "hosts cache invalidates replaced list")
+
+        let large = root.appending(path: "large")
+        for folder in ["visible", ".hidden", "Library", "Example.app", "Project.xcodeproj"] {
+            let folderURL = large.appending(path: folder)
+            try! fm.createDirectory(at: folderURL, withIntermediateDirectories: true)
+            try! data.write(to: folderURL.appending(path: "data"))
+        }
+        let found = JunkScanner.largeFiles(minBytes: 1, root: large)
+        check(found.items.count == 1 && found.items.first?.url.deletingLastPathComponent().lastPathComponent == "visible",
+              "POSIX large-file walk prunes hidden, Library and package directories")
+
+        let cancelled = ScanCancellation()
+        cancelled.cancel()
+        let stopped = ScanWork.$cancellation.withValue(cancelled) {
+            (FS.allocatedSize(of: tree).bytes, DuplicateFinder.find(roots: [duplicates], minSize: 1).count, AppScanner.scan().count)
+        }
+        check(stopped == (0, 0, 0), "cancelled filesystem, duplicate and app workers stop before scanning")
+        let shellToken = ScanCancellation(), shellStart = Date()
+        let shellTask = Task.detached {
+            ScanWork.$cancellation.withValue(shellToken) { Shell.run("/bin/sleep", ["10"]) }
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        shellToken.cancel()
+        shellTask.cancel()
+        let shellOutput = await shellTask.value
+        check(shellOutput == nil && Date().timeIntervalSince(shellStart) < 2,
+              "scan cancellation terminates an active subprocess promptly")
+        checks += await cancellationChecks(root: root)
+        return checks
+    }
+
+    @MainActor static func cancellationChecks(root: URL) async -> [(Bool, String)] {
+        let junk = JunkModel(), apps = AppsModel(), duplicates = DuplicatesModel()
+        let started = ScanCounter()
+        let oldApp = AppInfo(url: root.appending(path: "stale.app"), name: "Stale", bundleID: nil, version: nil,
+                             size: 1, lastUsed: nil, removable: false, leftovers: [], leftoverSize: 0)
+        let oldGroup = DuplicateGroup(id: "stale", size: 1, files: [root.appending(path: "a"), root.appending(path: "b")])
+        // These workers deliberately return results and progress after cancellation to exercise stale-write guards.
+        let j = Task { await junk.scan { category in
+            _ = started.increment()
+            while !ScanWork.isCancelled { Thread.sleep(forTimeInterval: 0.001) }
+            Thread.sleep(forTimeInterval: 0.02)
+            return CategoryResult(items: [JunkItem(url: root, category: category, size: 99)])
+        } }
+        let a = Task { await apps.scan { progress in
+            _ = started.increment()
+            while !ScanWork.isCancelled { Thread.sleep(forTimeInterval: 0.001) }
+            Thread.sleep(forTimeInterval: 0.02)
+            progress(1, 1)
+            return [oldApp]
+        } }
+        let d = Task { await duplicates.scan { _, _, progress in
+            _ = started.increment()
+            while !ScanWork.isCancelled { Thread.sleep(forTimeInterval: 0.001) }
+            Thread.sleep(forTimeInterval: 0.02)
+            progress("stale")
+            return [oldGroup]
+        } }
+        // Yield the actor until all models have entered their real scanning state.
+        while !junk.scanning || !apps.scanning || !duplicates.scanning || started.count < 6 { await Task.yield() }
+        junk.cancelScan(); apps.cancelScan(); duplicates.cancelScan()
+        let idle = !junk.busy && !apps.busy && !duplicates.busy
+        async let newJ: Void = junk.scan { _ in CategoryResult() }
+        async let newA: Void = apps.scan { _ in [] }
+        async let newD: Void = duplicates.scan { _, _, _ in [] }
+        _ = await (newJ, newA, newD, j.value, a.value, d.value)
+        await Task.yield()
+        let fresh = junk.allItems.isEmpty && apps.apps.isEmpty && duplicates.groups.isEmpty
+            && junk.completedCategories == junk.totalCategories && junk.status.hasPrefix("Found")
+            && apps.status.hasPrefix("0 apps") && duplicates.status.hasPrefix("0 duplicate groups")
+        let caller = Task { await duplicates.scan() }
+        caller.cancel()
+        await caller.value
+        let audit = AuditModel()
+        let auditTask = Task { await audit.run() }
+        while !audit.scanning { await Task.yield() }
+        audit.cancel()
+        await auditTask.value
+        let auditCancelled = !audit.busy && audit.lastScan == nil && audit.report.observations.isEmpty
+        let release = ScanCancellation()
+        let parent = root.appending(path: "overlap"), child = parent.appending(path: "child")
+        let streaming = Task { await junk.scan { category in
+            if category == .userCaches {
+                while !release.isCancelled && !ScanWork.isCancelled { Thread.sleep(forTimeInterval: 0.001) }
+                return CategoryResult(items: [JunkItem(url: child, category: category, size: 10)])
+            }
+            if category == .logs || category == .developer {
+                return CategoryResult(items: [JunkItem(url: parent, category: category, size: 99)])
+            }
+            return CategoryResult()
+        } }
+        while !junk.scanning || junk.results[.logs] == nil { await Task.yield() }
+        let streamed = junk.scanning && junk.completedCategories > 0 && junk.results[.userCaches] == nil
+        release.cancel()
+        await streaming.value
+        junk.selected = [parent]
+        let deduplicated = junk.itemCount == 1 && junk.totalBytes == 99 && junk.selectedBytes == 99
+            && junk.results[.logs]?.items.count == 1
+        junk.results = [:]
+        let totalsReset = junk.totalBytes == 0 && junk.selectedBytes == 0 && junk.itemCount == 0
+        return [(idle, "Cancel returns JunkModel, AppsModel and DuplicatesModel to idle"),
+                (fresh, "cancel then restart ignores stale results and late progress in all three models"),
+                (duplicates.activity == .idle && duplicates.status == "Scan cancelled", "caller cancellation reaches the detached scan"),
+                (auditCancelled, "AuditModel cancellation ignores an incomplete report and returns idle"),
+                (streamed, "finished categories stream before a slower category completes"),
+                (deduplicated && totalsReset, "overlap deduplication and cached totals remain correct after results change")]
+    }
+
     /// The engine repository's checkout, found the way scripts/fetch-blocker-sources.sh finds it: $BLOCKER_SOURCE_DIR, or the
     /// folder next to this repository's main checkout. Nil when it isn't there.
     static func blockerSource(checkout: URL) -> URL? {
@@ -346,7 +571,16 @@ enum SelfTest {
               "item already in Trash is deleted permanently (fixture cleaned up)")
         check(FS.trash([(URL(filePath: "/System/Library"), 0)]).failures.count == 1, "trash refuses protected path")
 
+        print("Sprint A engine checks")
+        for (ok, label) in await engineChecks(in: dir) { check(ok, label) }
+
         print("Junk scan (read-only)")
+        let junkStart = Date()
+        let junkModel = await MainActor.run { JunkModel() }
+        await junkModel.scan()
+        print(String(format: "TIMING Junk scan (all 11 categories): %.3f s", Date().timeIntervalSince(junkStart)))
+        check(await MainActor.run { junkModel.completedCategories == junkModel.totalCategories && !junkModel.busy },
+              "bounded category scan completes all categories and returns idle")
         let logs = JunkScanner.scan(.logs)
         check(!logs.items.contains { $0.url.lastPathComponent == "DiagnosticReports" }, "DiagnosticReports folder not double-counted in Logs")
         for category in [JunkCategory.userCaches, .logs, .developer, .packageCaches, .trash, .oldDownloads] {
@@ -372,10 +606,62 @@ enum SelfTest {
         print("    docker: \(DockerScanner.scan().note ?? "ok")")
 
         print("Apps (read-only)")
+        let appsStart = Date()
         let apps = AppScanner.scan()
+        print(String(format: "TIMING Apps scan: %.3f s", Date().timeIntervalSince(appsStart)))
         check(!apps.isEmpty, "\(apps.count) apps found, \(apps.filter { $0.lastUsed != nil }.count) with Spotlight last-used dates")
 
         print("Network")
+        let procStart = Date()
+        let procSockets = ProcNet.sockets(includeListening: true) ?? []
+        print(String(format: "TIMING ProcNet.sockets: %.3f s (%d sockets, %d listening)",
+                     Date().timeIntervalSince(procStart), procSockets.count, procSockets.filter(\.isListening).count))
+        check(!procSockets.isEmpty, "libproc socket engine returns live sockets (\(procSockets.count))")
+        let networkStart = Date()
+        let snapshot = try? await NetworkModel.snapshot(signatures: SignatureCache())
+        print(String(format: "TIMING Network snapshot (libproc): %.3f s", Date().timeIntervalSince(networkStart)))
+        check(snapshot != nil, "background network snapshot completes")
+
+        print("Traffic filter (pf + firewall)")
+        check(TrafficFilter.isValidBlockTarget("203.0.113.45")
+              && TrafficFilter.isValidBlockTarget("198.51.100.0/24")
+              && TrafficFilter.isValidBlockTarget("2001:db8::1")
+              && TrafficFilter.isValidBlockTarget("2001:db8::/64"),
+              "TrafficFilter accepts valid IPv4, IPv6, and CIDR targets")
+        check(!TrafficFilter.isValidBlockTarget("127.0.0.1")
+              && !TrafficFilter.isValidBlockTarget("::1")
+              && !TrafficFilter.isValidBlockTarget("0.0.0.0")
+              && !TrafficFilter.isValidBlockTarget("203.0.113.1/4")
+              && !TrafficFilter.isValidBlockTarget("203.0.113.1; pass all")
+              && !TrafficFilter.isValidBlockTarget("203.0.113.1\npass all"),
+              "TrafficFilter rejects loopback, unspecified, overly broad CIDRs, and pf injection")
+        let anchorText = TrafficFilter.anchorRules(blocked: ["203.0.113.45", "127.0.0.1", "2001:db8::1"], scrub: true)
+        let parsedAnchor = TrafficFilter.parseAnchor(anchorText)
+        check(parsedAnchor.scrub && parsedAnchor.blocked == ["2001:db8::1", "203.0.113.45"],
+              "TrafficFilter anchor rules round-trip cleanly without loopback")
+        let basePf = "scrub-anchor \"com.apple/*\"\nanchor \"com.apple/*\"\n"
+        let pfOn = TrafficFilter.splicePfConf(basePf, active: true) ?? ""
+        let pfTwice = TrafficFilter.splicePfConf(pfOn, active: true) ?? ""
+        let pfOff = TrafficFilter.splicePfConf(pfOn, active: false) ?? ""
+        check(pfOn == pfTwice && pfOn.contains("anchor \"com.bigmac\"") && pfOff == basePf,
+              "pf.conf splice is idempotent and restores cleanly when disabled")
+        let exposedListen = Connection(pid: 99, command: "evil", proto: "TCP", local: "0.0.0.0:4444", remote: "*:4444", state: "LISTEN", isListening: true)
+        let listenSignals = RiskSignal.evaluate(exposedListen, exePath: "/tmp/evil", signer: .unsigned)
+        check(listenSignals.contains(.exposedListener) && listenSignals.contains(.unsigned),
+              "exposed non-Apple listener flagged with exposedListener signal")
+        let enrichedNew = ThreatIntel.enrich([
+            AuditItem(id: "p1", kind: .persistence, title: "~/.ssh/config line 3", evidence: ["ProxyCommand nc 203.0.113.9 443"]),
+            AuditItem(id: "p2", kind: .process, title: "dropper", evidence: ["executable: /tmp/dropper"], signals: ["running binary still has macOS quarantine flag"]),
+            AuditItem(id: "p3", kind: .process, title: "Safari → osascript", evidence: ["parent: Safari", "child: /usr/bin/osascript"],
+                      signals: ["suspicious child process spawned by a browser or document app"]),
+            AuditItem(id: "p4", kind: .network, title: "evil (listening)", evidence: ["bound: LISTEN 0.0.0.0:4444"],
+                      signals: ["unsigned binary", "listening on all network interfaces"]),
+        ])
+        check(enrichedNew[0].signals.contains { $0.contains("T1546") }
+              && enrichedNew[1].signals.contains { $0.contains("T1553.001") }
+              && enrichedNew[2].signals.contains { $0.contains("T1059") }
+              && enrichedNew[3].signals.contains { $0.contains("T1571") },
+              "new ThreatIntel rules match SSH ProxyCommand, quarantined binary, browser spawn, and exposed unsigned listener")
         let sample = "p123\ncSafari\nf10\nPTCP\nn192.168.1.5:50000->17.253.144.10:443\nTST=ESTABLISHED\nf11\nPTCP\nn*:8080\nTST=LISTEN\nf12\nPUDP\nn[fe80::1]:5353->[2a00:1450::1]:443\np9\ncminer\nf3\nPTCP\nn10.0.0.2:1->127.0.0.1:9000\n"
         let parsed = Lsof.parse(sample)
         check(parsed.count == 2, "parser keeps 2 remote sockets, drops LISTEN + loopback (got \(parsed.count))")
@@ -554,6 +840,7 @@ enum SelfTest {
 
         let started = Date()
         let report = await HostAudit.run()
+        print(String(format: "TIMING HostAudit: %.3f s", Date().timeIntervalSince(started)))
         // False-positive marks must survive a rescan: every item's mark content has to come out the same.
         let again = Dictionary((await HostAudit.run()).observations.map { ($0.id, $0.markContent) }, uniquingKeysWith: { a, _ in a })
         let drifting = report.observations.filter { o in again[o.id].map { $0 != o.markContent } ?? false }

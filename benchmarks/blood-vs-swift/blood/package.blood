@@ -1,0 +1,4 @@
+Package {
+    name: "bigmac_bench",
+    entry: "bigmac_bench.main",
+}

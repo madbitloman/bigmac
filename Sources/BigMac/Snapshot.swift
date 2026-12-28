@@ -1,13 +1,16 @@
 import AppKit
 import SwiftUI
 
-/// `BigMac --snapshot <dir> [light] [demo]`: renders every pane to PNGs, for checking the design headlessly.
+/// `BigMac --snapshot <dir> [light] [demo] [compact]`: renders every pane to PNGs, for checking the design headlessly.
 /// `demo` uses made-up data instead of this Mac's, for screenshots that can be shared.
+/// `compact` checks the main window at its 980-point minimum width.
 @MainActor
 enum Snapshot {
     static func run(arguments: [String]) async -> Never {
         let dir = URL(filePath: arguments.firstIndex(of: "--snapshot").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil } ?? ".")
         let dark = !arguments.contains("light")
+        let compact = arguments.contains("compact")
+        let navigation = AppNavigation()
         let app = NSApplication.shared
         app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
 
@@ -37,6 +40,7 @@ enum Snapshot {
 
         func environment<V: View>(_ view: V) -> some View {
             view
+                .environment(navigation)
                 .environment(jev).environment(junk).environment(duplicates).environment(apps)
                 .environment(network).environment(audit).environment(stats).environment(adBlock)
                 .environment(\.colorScheme, dark ? .dark : .light)
@@ -70,7 +74,10 @@ enum Snapshot {
             write(rep, name)
             window.orderOut(nil)
         }
-        for pane in Pane.allCases { await window(pane.rawValue.replacingOccurrences(of: " ", with: "-"), ContentView(initial: pane)) }
+        for pane in Pane.allCases {
+            navigation.selectedPane = pane
+            await window(pane.rawValue.replacingOccurrences(of: " ", with: "-"), ContentView(initial: pane), width: compact ? 980 : 1180)
+        }
         // The lower half of the Ad & Pop-up Blocking pane: the browsers and the system-wide list.
         await window("Ad-&-Pop-up-Blocking-browsers", AdBlockView(scrollTo: "browsers"), width: 900, height: 1000)
         await window("settings", SettingsView(), width: 620, height: 520)

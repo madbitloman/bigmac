@@ -4,10 +4,23 @@ import Foundation
 // MARK: - Shared helpers
 
 enum Shell {
+    struct Command: Sendable {
+        let tool: String
+        let args: [String]
+        var timeout: TimeInterval = 20
+        var anyStatus = false
+    }
+
+    static func batch(_ commands: [Command]) -> [String?] {
+        // Keep array positions even when cancelled; the command itself refuses to start.
+        let results = ScanWork.map(commands) { run($0.tool, $0.args, timeout: $0.timeout, anyStatus: $0.anyStatus) }
+        return results + Array(repeating: nil, count: commands.count - results.count)
+    }
     /// Runs a tool (name or absolute path) with a sane PATH (GUI apps don't inherit the shell's).
     /// Returns stdout, or nil on failure; `anyStatus` keeps stdout from tools that report state via exit code.
     /// SIP-protected system dirs come first, so a same-named binary dropped into Homebrew can't stand in for `ps` or `sqlite3`.
     static func run(_ tool: String, _ args: [String], timeout: TimeInterval = 20, anyStatus: Bool = false) -> String? {
+        guard !ScanWork.isCancelled else { return nil }
         let dirs = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"]
         let candidates = tool.hasPrefix("/") ? [tool] : dirs.map { "\($0)/\(tool)" }
         guard let path = candidates.first(where: FileManager.default.isExecutableFile) else { return nil }
@@ -21,11 +34,18 @@ enum Shell {
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return nil }
-        let timer = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
+        let token = ScanWork.cancellation
+        let deadline = Date().addingTimeInterval(timeout)
+        let timer = DispatchSource.makeTimerSource(queue: .global())
+        timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
+        timer.setEventHandler {
+            if (token?.isCancelled == true || Date() >= deadline), process.isRunning { process.terminate() }
+        }
+        timer.resume()
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         timer.cancel()
+        guard !ScanWork.isCancelled, Date() < deadline else { return nil }
         return process.terminationStatus == 0 || anyStatus ? String(decoding: data, as: UTF8.self) : nil
     }
 
@@ -54,19 +74,6 @@ extension FS {
     static func key(_ url: URL) -> String {
         let p = url.resolvingSymlinksInPath().standardizedFileURL.path
         return p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p
-    }
-
-    /// Most recent modification of the item or anything under it (bounded walk).
-    static func lastWrite(_ url: URL, limit: Int = 50_000) -> Date? {
-        let keys: Set<URLResourceKey> = [.contentModificationDateKey]
-        var newest = (try? url.resourceValues(forKeys: keys))?.contentModificationDate
-        let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: Array(keys), options: [], errorHandler: { _, _ in true })
-        var seen = 0
-        while seen < limit, let child = enumerator?.nextObject() as? URL {
-            seen += 1
-            if let d = (try? child.resourceValues(forKeys: keys))?.contentModificationDate, d > (newest ?? .distantPast) { newest = d }
-        }
-        return newest
     }
 
     /// Heuristic: TCC.db is only readable with Full Disk Access.
@@ -105,6 +112,7 @@ enum ScreenshotScanner {
         for (folder, takeAllMedia) in folders {
             guard let files = FS.children(of: folder.resolvingSymlinksInPath(), keys: keys) else { result.denied = true; continue }
             for file in files where mediaExtensions.contains(file.pathExtension.lowercased()) {
+                if ScanWork.isCancelled { return result }
                 let name = file.lastPathComponent
                 guard takeAllMedia || namePrefixes.contains(where: name.hasPrefix) else { continue }
                 let v = try? file.resourceValues(forKeys: Set(keys))
@@ -127,7 +135,7 @@ enum OrphanScanner {
     static func scan(staleDays: Int = 30) -> CategoryResult {
         var result = CategoryResult()
         let lib = FS.home.appending(path: "Library")
-        let installed = Set(AppScanner.scan().compactMap(\.bundleID))
+        let installed = AppScanner.installedBundleIDs()
         let cutoff = Date().addingTimeInterval(-Double(staleDays) * 86_400)
         var folders = ["Application Support", "Preferences", "Saved Application State", "HTTPStorages", "WebKit"]
         // Sizing other apps' containers triggers a privacy prompt per app unless we have Full Disk Access.
@@ -136,10 +144,11 @@ enum OrphanScanner {
         for folder in folders {
             guard let kids = FS.children(of: lib.appending(path: folder)) else { result.denied = true; continue }
             for kid in kids {
+                if ScanWork.isCancelled { return result }
                 guard let id = bundleID(from: kid.lastPathComponent), !isOwned(id, installed: installed) else { continue }
-                let touched = FS.lastWrite(kid, limit: 5_000)
+                let (size, touched, denied) = FS.sizeAndLastWrite(of: kid, maxEntriesForDate: 5_000)
+                result.denied = result.denied || denied
                 guard (touched ?? .distantPast) < cutoff else { continue }
-                let (size, _) = FS.allocatedSize(of: kid)
                 result.items.append(JunkItem(url: kid, category: .orphanedAppData, size: size,
                                              detail: "\(folder) · no installed app · last used \(FS.ago(touched))", date: touched))
             }
@@ -191,6 +200,7 @@ enum DatabaseScanner {
     static func scan() -> CategoryResult {
         var result = CategoryResult()
         for engine in engines {
+            if ScanWork.isCancelled { return result }
             let dirs = engine.globs.flatMap(expand)
             guard !dirs.isEmpty else { continue }
             let processUp = Shell.isRunning(engine.process)
@@ -198,9 +208,8 @@ enum DatabaseScanner {
                 let locked = engine.lockFiles.contains { FileManager.default.fileExists(atPath: dir.appending(path: $0).path) }
                 // Postgres has a per-cluster pid file; other engines only tell us the server process is up.
                 let running = engine.lockFiles.isEmpty ? processUp : (locked && processUp)
-                let (size, denied) = FS.allocatedSize(of: dir)
+                let (size, touched, denied) = FS.sizeAndLastWrite(of: dir)
                 if denied { result.denied = true }
-                let touched = FS.lastWrite(dir)
                 result.items.append(JunkItem(
                     url: dir, category: .localDatabases, size: size,
                     detail: "\(engine.name) · \(running ? "running" : "stopped") · last write \(FS.ago(touched))",
@@ -245,12 +254,16 @@ enum DockerScanner {
         }
 
         // Images no container (running or stopped) uses. Layers can be shared, so sizes may overlap.
-        let usedImages = Set(lines(Shell.run("docker", ["ps", "-aq"])).flatMap { id in
-            lines(Shell.run("docker", ["inspect", "--format", "{{.Image}}", id]))
-        })
+        let containerIDs = Shell.run("docker", ["ps", "-aq", "--no-trunc"])
+        let ids = lines(containerIDs)
+        // Inspect once to obtain immutable image SHA IDs, including stopped containers and retagged images.
+        // Failure is conservative: don't offer any images if their usage could not be determined.
+        let inspected = ids.isEmpty ? "" : Shell.run("docker", ["inspect", "--format", "{{.Image}}"] + ids)
+        let imageUsageKnown = containerIDs != nil && inspected != nil
+        let usedImages = Set(lines(inspected))
         for line in lines(Shell.run("docker", ["images", "--no-trunc", "--format", "{{.ID}}\t{{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}"])) {
             let f = line.components(separatedBy: "\t")
-            guard f.count >= 4, !usedImages.contains(f[0]) else { continue }
+            guard imageUsageKnown, f.count >= 4, !usedImages.contains(f[0]) else { continue }
             let dangling = f[1].hasPrefix("<none>")
             result.items.append(item(.image(f[0]), "image/\(dangling ? String(f[0].suffix(12)) : f[1])", size: parseSize(f[2]),
                                      detail: dangling ? "Dangling image · created \(f[3])" : "Unused image · created \(f[3])",

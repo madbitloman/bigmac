@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 enum JunkCategory: String, CaseIterable, Sendable, Identifiable {
     case userCaches, logs, developer, packageCaches, docker, trash, screenshots, orphanedAppData, localDatabases, oldDownloads, largeFiles
@@ -69,6 +70,7 @@ enum JunkScanner {
     private static let home = FS.home
 
     static func scan(_ category: JunkCategory) -> CategoryResult {
+        guard !ScanWork.isCancelled else { return CategoryResult() }
         switch category {
         case .userCaches:
             return childrenOf([home.appending(path: "Library/Caches")], category)
@@ -117,29 +119,28 @@ enum JunkScanner {
         var seen = Set<String>()
         let scannedDirs = Set(dirs.map(FS.key))
         // A cache folder replaced by a symlink is skipped: its "children" would be whatever folder it points at.
-        for dir in dirs where FS.isRealDirectory(dir) {
+        var candidates: [URL] = []
+        for dir in dirs where FS.isRealDirectory(dir) && !ScanWork.isCancelled {
             guard let kids = FS.children(of: dir) else { result.denied = true; continue }
             for kid in kids where seen.insert(FS.key(kid)).inserted {
-                // DiagnosticReports is scanned on its own; don't count it twice inside Logs.
-                if scannedDirs.contains(FS.key(kid)) { continue }
-                let (size, denied) = FS.allocatedSize(of: kid)
-                if denied { result.denied = true }
-                if size > 0 { result.items.append(JunkItem(url: kid, category: category, size: size)) }
+                if !scannedDirs.contains(FS.key(kid)) { candidates.append(kid) }
             }
         }
-        result.items.sort { $0.size > $1.size }
+        let sized = size(candidates, category)
+        result.items = sized.items
+        result.denied = result.denied || sized.denied
         return result
     }
 
     private static func wholeDirs(_ dirs: [URL], _ category: JunkCategory) -> CategoryResult {
-        var result = CategoryResult()
-        for dir in dirs where FS.isRealDirectory(dir) {
-            let (size, denied) = FS.allocatedSize(of: dir)
-            if denied { result.denied = true }
-            if size > 0 { result.items.append(JunkItem(url: dir, category: category, size: size)) }
-        }
-        result.items.sort { $0.size > $1.size }
-        return result
+        size(dirs.filter(FS.isRealDirectory), category)
+    }
+
+    private static func size(_ urls: [URL], _ category: JunkCategory) -> CategoryResult {
+        let entries = ScanWork.map(urls) { url in (url, FS.allocatedSize(of: url)) }
+        return CategoryResult(items: entries.compactMap { url, value in
+            value.bytes > 0 ? JunkItem(url: url, category: category, size: value.bytes) : nil
+        }.sorted { $0.size > $1.size }, denied: entries.contains { $0.1.denied })
     }
 
     private static func oldDownloads(olderThanDays days: Int = 90) -> CategoryResult {
@@ -152,6 +153,7 @@ enum JunkScanner {
             return result
         }
         for kid in kids where !kid.lastPathComponent.hasPrefix(".") {
+            if ScanWork.isCancelled { break }
             let v = try? kid.resourceValues(forKeys: Set(keys))
             let date = v?.addedToDirectoryDate ?? v?.contentModificationDate ?? .distantFuture
             guard date < cutoff else { continue }
@@ -163,20 +165,29 @@ enum JunkScanner {
     }
 
     /// Big files in the home folder, outside ~/Library and app/photo packages.
-    private static func largeFiles(minBytes: Int64) -> CategoryResult {
+    static func largeFiles(minBytes: Int64, root: URL = home) -> CategoryResult {
         var result = CategoryResult()
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .totalFileAllocatedSizeKey, .isSymbolicLinkKey]
-        let flag = FS.ErrorFlag()
-        let skip: Set<String> = ["Library", ".Trash"].map { home.appending(path: $0).path }.reduce(into: []) { $0.insert($1) }
-        let enumerator = FileManager.default.enumerator(
-            at: home, includingPropertiesForKeys: Array(keys),
-            options: [.skipsHiddenFiles, .skipsPackageDescendants],
-            errorHandler: { _, _ in flag.hit = true; return true })
-        while let url = enumerator?.nextObject() as? URL {
-            if skip.contains(url.path) { enumerator?.skipDescendants(); continue }
-            guard let v = try? url.resourceValues(forKeys: keys), v.isRegularFile == true, v.isSymbolicLink != true else { continue }
-            let size = Int64(v.totalFileAllocatedSize ?? 0)
-            if size >= minBytes { result.items.append(JunkItem(url: url, category: .largeFiles, size: size)) }
+        let packages: Set<String> = ["app", "photoslibrary", "photolibrary", "bundle", "framework", "xcodeproj",
+                                     "xcworkspace", "playground", "rtfd", "plugin", "appex", "pkg", "pages", "numbers", "key"]
+        result.denied = FS.walk(root) { entry, tree in
+            let e = entry.pointee
+            guard e.fts_level > 0 else { return }
+            let name = withUnsafePointer(to: &entry.pointee.fts_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(e.fts_namelen) + 1) { String(cString: $0) }
+            }
+            let hidden = name.hasPrefix(".")
+            if e.fts_info == FTS_D {
+                let ext = name.split(separator: ".").last.map(String.init)?.lowercased() ?? ""
+                if hidden || (e.fts_level == 1 && name == "Library") || packages.contains(ext) {
+                    fts_set(tree, entry, FTS_SKIP)
+                }
+                return
+            }
+            guard !hidden, e.fts_info == FTS_F, let st = e.fts_statp?.pointee else { return }
+            let bytes = Int64(st.st_blocks) * 512
+            if bytes >= minBytes {
+                result.items.append(JunkItem(url: URL(filePath: String(cString: e.fts_path)), category: .largeFiles, size: bytes))
+            }
         }
         result.items.sort { $0.size > $1.size }
         return result

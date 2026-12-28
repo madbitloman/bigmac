@@ -73,6 +73,23 @@ enum ThreatIntel {
         Rule(name: "screen recording, input monitoring or accessibility granted to an app", technique: "T1113",
              floor: .none, kinds: [.privacy],
              matches: re(#"Screen Recording|Input Monitoring|Synthetic input|Accessibility"#)),
+        Rule(name: "SSH config executes a local command on connect (ProxyCommand/LocalCommand)", technique: "T1546",
+             floor: .medium, kinds: [.persistence],
+             matches: re(#"(?m)^\s*(proxycommand|localcommand)\s+"#)),
+        Rule(name: "running binary still carries Gatekeeper quarantine flag", technique: "T1553.001",
+             floor: .medium, kinds: [.process],
+             matches: re(#"macOS quarantine flag"#)),
+        Rule(name: "browser or document app spawned a scripting or network utility", technique: "T1059",
+             floor: .high, kinds: [.process],
+             matches: re(#"suspicious child process spawned by a browser or document app"#)),
+        Rule(name: "unsigned or ad-hoc binary listening on all network interfaces", technique: "T1571",
+             floor: .medium, kinds: [.network],
+             matches: { item, _ in
+                 item.signals.contains("listening on all network interfaces")
+                     && item.signals.contains {
+                         $0.contains("unsigned binary") || $0.contains("ad-hoc signed") || $0.contains("invalid code signature")
+                     }
+             }),
     ]
 
     /// Signal text used for matches, so the UI and Haiku can tell list hits from heuristics.

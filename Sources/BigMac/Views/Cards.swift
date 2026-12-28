@@ -35,6 +35,7 @@ enum Palette {
 /// A titled tile. `trailing` is grey text at the right of the title; `accessory` holds small header actions.
 struct Card<Accessory: View, Content: View>: View {
     @Environment(\.cardStyle) private var style
+    @Environment(\.colorScheme) private var colorScheme
     let title: String?
     var symbol: String?
     var trailing: String?
@@ -72,7 +73,9 @@ struct Card<Accessory: View, Content: View>: View {
                 // Translucent over the menu bar window's own material, like Control Center.
                 shape.fill(.quaternary.opacity(0.55))
             } else {
-                shape.fill(Theme.card).overlay(shape.strokeBorder(Theme.border.opacity(0.7)))
+                shape.fill(Theme.card)
+                    .shadow(color: .black.opacity(colorScheme == .light ? 0.04 : 0), radius: 6, y: 2)
+                    .overlay(shape.strokeBorder(Theme.border.opacity(0.65)))
             }
         }
     }
@@ -114,13 +117,14 @@ struct Ring: View {
 
 /// Grey label over a large coloured number.
 struct BigStat: View {
+    @Environment(\.cardStyle) private var style
     let label: String, value: String, color: Color
     init(_ label: String, _ value: String, _ color: Color) { (self.label, self.value, self.color) = (label, value, color) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(label).font(.system(size: 13)).foregroundStyle(Theme.secondary)
-            Text(value).font(.system(size: 28, weight: .semibold, design: .rounded)).foregroundStyle(color).monospacedDigit()
+            Text(value).font(.system(size: style == .panel ? 23 : 28, weight: .semibold, design: .rounded)).foregroundStyle(color).monospacedDigit()
                 .lineLimit(1).fixedSize()
         }
         .frame(minWidth: 70, alignment: .leading)
@@ -264,15 +268,26 @@ struct ShowMore: View {
     }
 }
 
-enum Format {
+@MainActor enum Format {
     static func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
 
-    static func uptime(_ t: TimeInterval) -> String {
+    private static let shortUptime = uptimeFormatter([.hour, .minute])
+    private static let longUptime = uptimeFormatter([.day, .hour])
+    private static func uptimeFormatter(_ units: NSCalendar.Unit) -> DateComponentsFormatter {
         let f = DateComponentsFormatter()
-        f.allowedUnits = t >= 86_400 ? [.day, .hour] : [.hour, .minute]
+        f.allowedUnits = units
         f.unitsStyle = .abbreviated
-        return f.string(from: t) ?? ""
+        return f
     }
 
-    static func memory(_ bytes: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .memory) }
+    static func uptime(_ t: TimeInterval) -> String {
+        (t >= 86_400 ? longUptime : shortUptime).string(from: t) ?? ""
+    }
+
+    private static let memoryFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .memory
+        return formatter
+    }()
+    static func memory(_ bytes: UInt64) -> String { memoryFormatter.string(fromByteCount: Int64(bytes)) }
 }

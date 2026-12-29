@@ -5,8 +5,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 SIGN_IDENTITY="${SIGN_IDENTITY:-Developer ID Application}"
-VERSION=0.3.2
-BUILD=6
+VERSION=0.3.3
+BUILD=7
 ARCH=$(uname -m)
 
 # Icon: Resources/AppIcon.png (rendered by scripts/logo.py) → AppIcon.icns

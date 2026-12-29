@@ -1,0 +1,453 @@
+/// BigMac Sector Sweep Promo. Original halftone-dithered macOS storage sweep & shield monolith film in Bloodshot.
+/// Stage coordinates: 960 x 540 points (1920 x 1080 at 2x).
+namespace bloodshot.bigmac_promo
+
+priv const BG: ui.Color = ui.Color.srgb(9u8, 10u8, 12u8, 1.0)
+priv const PAPER: ui.Color = ui.Color.srgb(236u8, 239u8, 243u8, 1.0)
+priv const MUTED: ui.Color = ui.Color.srgb(138u8, 144u8, 154u8, 1.0)
+priv const CRIMSON: ui.Color = ui.Color.srgb(238u8, 88u8, 104u8, 1.0)
+priv const GREEN: ui.Color = ui.Color.srgb(92u8, 181u8, 133u8, 1.0)
+
+priv const SWEEP_MSL: str = "
+inline float bm_bayer8(uint2 p) {
+    const uint x = p.x & 7u;
+    const uint y = p.y & 7u;
+    const uint m[64] = {
+         0u, 32u,  8u, 40u,  2u, 34u, 10u, 42u,
+        48u, 16u, 56u, 24u, 50u, 18u, 58u, 26u,
+        12u, 44u,  4u, 36u, 14u, 46u,  6u, 38u,
+        60u, 28u, 52u, 20u, 62u, 30u, 54u, 22u,
+         3u, 35u, 11u, 43u,  1u, 33u,  9u, 41u,
+        51u, 19u, 59u, 27u, 49u, 17u, 57u, 25u,
+        15u, 47u,  7u, 39u, 13u, 45u,  5u, 37u,
+        63u, 31u, 55u, 23u, 61u, 29u, 53u, 21u
+    };
+    return (float(m[y * 8u + x]) + 0.5f) / 64.0f;
+}
+
+inline float sd_rbox(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + float2(r);
+    return length(max(q, float2(0.0f))) + min(max(q.x, q.y), 0.0f) - r;
+}
+
+inline float sd_seg(float2 p, float2 a, float2 b) {
+    float2 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1.0e-5f), 0.0f, 1.0f);
+    return length(pa - ba * h);
+}
+
+// BigMac's own minimalist geometric burger emblem SDF (dome bun + 3 sesame cuts + 2 crisp bars)
+inline float bigmac_emblem_mask(float2 q) {
+    // q centered at (0,0), emblem fits within [-42, 42] x [-34, 34]
+    // Top bun dome (y < -4, semi-ellipse)
+    float2 dq = float2(q.x / 36.0f, (q.y + 4.0f) / 27.0f);
+    float dome = (q.y <= -4.0f) ? (length(dq) - 1.0f) : 1.0f;
+    float dome_px = dome * 30.0f;
+    // Cut 3 tilted sesame dots out of dome
+    float s_mid = length((q - float2(0.0f, -21.0f)) * float2(0.7f, 1.3f)) - 2.6f;
+    float s_l = length((q - float2(-13.5f, -16.5f)) * float2(0.75f, 1.35f)) - 2.5f;
+    float s_r = length((q - float2(13.5f, -16.5f)) * float2(0.75f, 1.35f)) - 2.5f;
+    bool sesame = (s_mid < 0.0f || s_l < 0.0f || s_r < 0.0f);
+
+    // Middle patty capsule
+    float bar1 = sd_rbox(q - float2(0.0f, 8.0f), float2(36.0f, 5.2f), 5.0f);
+    // Bottom bun capsule
+    float bar2 = sd_rbox(q - float2(0.0f, 23.0f), float2(36.0f, 5.2f), 5.0f);
+
+    bool in_shape = ((dome_px < 0.0f && !sesame) || bar1 < 0.0f || bar2 < 0.0f);
+    return in_shape ? 1.0f : 0.0f;
+}
+
+kernel void sweep_pass(
+    device uchar4 *img [[buffer(0)]],
+    constant BmCustomUni &u [[buffer(1)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    if (gid.x >= u.rw || gid.y >= u.rh) return;
+    const uint gx = u.x0 + gid.x;
+    const uint gy = u.y0 + gid.y;
+    if (gx >= u.w || gy >= u.h) return;
+
+    const float2 pt = float2((float(gx) + 0.5f) / max(u.scale, 0.001f) - u.rx,
+                             (float(gy) + 0.5f) / max(u.scale, 0.001f) - u.ry);
+    const float W = max(u.rw_pt, 1.0f);
+    const float H = max(u.rh_pt, 1.0f);
+    const float2 p = float2(pt.x * (960.0f / W), pt.y * (540.0f / H));
+
+    const float sweep_u = clamp(u.params[0], 0.0f, 1.0f);    // 0 -> 1 sweep position across sector matrix
+    const float active = clamp(u.params[1], 0.0f, 1.0f);     // beam intensity
+    const float locked = clamp(u.params[2], 0.0f, 1.0f);     // shield seal completion
+    const float scene_fade = clamp(u.params[3], 0.0f, 1.0f); // dim for outro
+    const float t = u.time_s;
+
+    const uint2 cell = uint2(gx / 2u, gy / 2u);
+    const float bayer = bm_bayer8(cell);
+    const float grain = (bm_u01(bm_hash32(gx * 1973u + gy * 9277u + uint(t * 60.0f) * 26699u)) - 0.5f) * 0.028f;
+
+    float3 col = float3(0.036f, 0.040f, 0.048f) + float3(grain);
+    const float3 ink_w = float3(0.93f, 0.94f, 0.96f);
+    const float3 ink_s = float3(0.56f, 0.60f, 0.66f);
+    const float3 ink_r = float3(0.933f, 0.345f, 0.408f);
+    const float3 ink_g = float3(0.360f, 0.710f, 0.522f);
+
+    // Subtle architectural drafting blueprint ticks in background
+    if ((uint(p.x) % 48u == 0u) && (uint(p.y) % 48u == 0u)) {
+        col = mix(col, ink_s, 0.14f * scene_fade);
+    }
+
+    // ── 1. Left: Machined Ceramic BigMac Monolith (x: 64..236, y: 150..390) ──
+    const float2 mono_c = float2(148.0f, 272.0f);
+    const float2 mono_b = float2(82.0f, 114.0f);
+    float d_mono = sd_rbox(p - mono_c, mono_b, 22.0f);
+    if (d_mono <= 2.5f) {
+        if (d_mono > -2.5f) {
+            // Crisp beveled outer rim
+            if (0.85f > bayer) col = mix(col, ink_w, scene_fade);
+        } else {
+            // Machined matte ceramic surface with top-left directional gradient
+            float2 rel = (p - mono_c) / mono_b;
+            float grad = clamp(0.36f - rel.x * 0.14f - rel.y * 0.22f, 0.06f, 0.62f);
+            // Subtle horizontal machined cooling louvers near bottom of monolith
+            if (rel.y > 0.56f && rel.y < 0.80f && abs(rel.x) < 0.66f) {
+                float louver = fract((p.y - 332.0f) / 7.0f);
+                grad = (louver < 0.42f) ? 0.05f : 0.48f;
+            }
+            if (grad > bayer) {
+                col = mix(col, ink_s, 0.55f * scene_fade);
+            }
+            // BigMac geometric burger mark embossed cleanly in upper-center
+            float mark = bigmac_emblem_mask(p - float2(148.0f, 246.0f));
+            if (mark > 0.5f) {
+                float mark_lit = clamp(0.88f - rel.y * 0.15f, 0.65f, 1.0f);
+                if (mark_lit > bayer * 0.65f) {
+                    col = mix(col, ink_w, scene_fade);
+                }
+            }
+            // Small status LED pip on top-right of monolith
+            float led_d = length(p - float2(204.0f, 180.0f));
+            if (led_d < 3.6f) {
+                float3 led_c = (locked > 0.5f) ? ink_g : ((active > 0.15f) ? ink_r : ink_s);
+                col = mix(col, led_c, scene_fade);
+            }
+        }
+    }
+
+    // Horizontal bus conduits linking monolith -> sector grid -> shield dial
+    for (int k = 0; k < 3; k++) {
+        float cy = 222.0f + float(k) * 50.0f;
+        if (abs(p.y - cy) < 0.9f && ((p.x > 234.0f && p.x < 284.0f) || (p.x > 668.0f && p.x < 716.0f))) {
+            float pulse = fract(p.x * 0.018f - t * 1.4f);
+            float3 bc = (locked > 0.6f) ? ink_g : ((active > 0.2f && pulse > 0.72f) ? ink_r : ink_s);
+            col = mix(col, bc, (0.35f + 0.55f * active) * scene_fade);
+        }
+    }
+
+    // ── 2. Center: Halftone Storage Sector Matrix (8 cols x 5 rows, x: 288..664, y: 158..386) ──
+    const float grid_x0 = 288.0f;
+    const float grid_y0 = 158.0f;
+    const float cell_w = 47.0f;
+    const float cell_h = 45.6f;
+    const float beam_x = mix(276.0f, 678.0f, sweep_u);
+
+    // Subtle outer chassis frame around sector matrix
+    float d_frame = abs(sd_rbox(p - float2(476.0f, 272.0f), float2(196.0f, 122.0f), 10.0f));
+    if (d_frame < 1.2f) {
+        if (0.52f > bayer) col = mix(col, ink_s, 0.7f * scene_fade);
+    }
+
+    if (p.x >= grid_x0 && p.x < grid_x0 + 8.0f * cell_w && p.y >= grid_y0 && p.y < grid_y0 + 5.0f * cell_h) {
+        int col_i = int((p.x - grid_x0) / cell_w);
+        int row_i = int((p.y - grid_y0) / cell_h);
+        float2 local = float2(p.x - (grid_x0 + float(col_i) * cell_w) - cell_w * 0.5f,
+                              p.y - (grid_y0 + float(row_i) * cell_h) - cell_h * 0.5f);
+        uint bid = uint(row_i * 8 + col_i);
+        float h = bm_u01(bm_hash32(bid * 747796405u + 2891336453u));
+        // Deterministic ~45% of sectors are bloated cache / tracker / junk blocks (crimson before sweep!)
+        bool is_junk = (h > 0.52f);
+        float block_cx = grid_x0 + (float(col_i) + 0.5f) * cell_w;
+        float swept = smoothstep(block_cx - 14.0f, block_cx + 18.0f, beam_x) * step(0.01f, active + locked);
+
+        float d_blk = sd_rbox(local, float2(18.0f, 17.0f), 4.0f);
+        if (d_blk <= 0.8f) {
+            if (is_junk) {
+                if (swept < 0.92f) {
+                    // Dissolving crimson junk block: stipple thins out as the beam crosses it!
+                    float dissolve = (1.0f - swept);
+                    float diag = (fract((local.x + local.y) * 0.16f) > 0.45f) ? 0.86f : 0.44f;
+                    float edge_hi = (d_blk > -2.0f) ? 0.95f : diag;
+                    if (edge_hi * dissolve > bayer) {
+                        col = mix(col, ink_r, scene_fade);
+                    }
+                } else {
+                    // Reclaimed clean empty sector: subtle crisp dashed outline
+                    if (d_blk > -1.3f && (0.28f > bayer)) {
+                        col = mix(col, ink_g, 0.55f * scene_fade);
+                    }
+                }
+            } else {
+                // Healthy user/system sector: crisp monochrome halftone slab
+                float tone = (d_blk > -1.8f) ? 0.78f : (0.22f + 0.18f * (1.0f - (local.y + 17.0f) / 34.0f));
+                if (tone > bayer) {
+                    col = mix(col, ink_w, (0.62f + 0.25f * swept) * scene_fade);
+                }
+            }
+        }
+    }
+
+    // ── 3. Vertical Crimson Optical Sweep Bar + Vaporized Halftone Micro-Shards ──
+    if (active > 0.01f && sweep_u > 0.005f && sweep_u < 0.995f && p.y >= 146.0f && p.y <= 398.0f) {
+        float dx = abs(p.x - beam_x);
+        // Core crisp laser line + soft dithered glow halo
+        if (dx < 1.6f) {
+            col = mix(col, ink_w, active * scene_fade);
+        } else if (dx < 14.0f) {
+            float glow = exp(-dx * 0.28f) * active;
+            if (glow > bayer * 0.85f) {
+                col = mix(col, ink_r, 0.85f * scene_fade);
+            }
+        }
+        // Vaporized halftone debris streaks flying rightward off the sweep front
+        for (int i = 0; i < 64; i++) {
+            uint hi = bm_hash32(uint(i) * 1664525u + 1013904223u);
+            float r0 = bm_u01(hi);
+            float r1 = bm_u01(bm_hash32(hi + 19u));
+            float r2 = bm_u01(bm_hash32(hi + 71u));
+            float age = fract(r0 + t * (1.4f + 1.2f * r1));
+            float sx = beam_x + 4.0f + age * (46.0f + 74.0f * r2);
+            if (sx > 680.0f) continue;
+            float sy = 164.0f + r1 * 216.0f + (r2 - 0.5f) * 18.0f * age;
+            float len = (5.0f + 14.0f * r2) * (1.0f - age * 0.65f);
+            float d = sd_seg(p, float2(sx - len, sy), float2(sx, sy));
+            if (d < 1.35f) {
+                float a_p = (1.0f - age) * active * scene_fade;
+                col = mix(col, (r2 > 0.42f) ? ink_r : ink_w, a_p);
+            }
+        }
+    }
+
+    // ── 4. Right: Halftone Concentric Storage & Shield Seal Gauge (center: 806, 272) ──
+    const float2 dial_c = float2(806.0f, 272.0f);
+    float2 dp = p - dial_c;
+    float dr = length(dp);
+    float ang = atan2(dp.y, dp.x); // [-pi, pi]
+    float norm_ang = fract((ang + 1.5707963f) / 6.2831853f); // 0 at 12 o'clock, clockwise
+
+    // Outer architectural dial ring (r: 68..86)
+    if (dr >= 68.0f && dr <= 86.0f) {
+        float fill_frac = clamp(0.18f + sweep_u * 0.82f, 0.0f, 1.0f);
+        bool filled = (norm_ang <= fill_frac);
+        // Radial tick notches every 15 degrees
+        float tick = abs(fract(norm_ang * 24.0f) - 0.5f);
+        float tone = filled ? 0.88f : 0.16f;
+        if (tick > 0.42f) tone *= 0.25f;
+        if (tone > bayer) {
+            float3 rc = (locked > 0.5f) ? ink_g : (filled ? ink_w : ink_s);
+            col = mix(col, rc, scene_fade);
+        }
+    }
+    // Inner halftone brushed shield silhouette inside dial (r < 48)
+    if (dr < 54.0f) {
+        // Shield SDF: flat/arched top, tapered bottom point
+        float2 sp = dp;
+        float w_at_y = mix(29.0f, 4.0f, clamp((sp.y + 4.0f) / 40.0f, 0.0f, 1.0f));
+        float d_sh = max(abs(sp.x) - w_at_y, max(-sp.y - 30.0f, sp.y - 34.0f));
+        if (d_sh <= 1.5f) {
+            float sh_lit = clamp(0.72f - sp.x * 0.008f - sp.y * 0.008f, 0.18f, 0.96f);
+            if (d_sh > -2.4f) sh_lit = 0.96f;
+            // Crisp checkmark carved cleanly inside shield once swept/locked
+            float ck1 = sd_seg(sp, float2(-11.0f, 2.0f), float2(-3.0f, 10.0f));
+            float ck2 = sd_seg(sp, float2(-3.0f, 10.0f), float2(13.0f, -8.0f));
+            bool in_check = (min(ck1, ck2) < 2.8f) && (locked > 0.15f);
+            if (in_check) {
+                col = mix(col, ink_g, locked * scene_fade);
+            } else if (sh_lit > bayer) {
+                col = mix(col, (d_sh > -2.4f) ? ink_w : ink_s, scene_fade);
+            }
+        }
+    }
+
+    // Subtle pointer tick marks above the 3 columns
+    if (p.y >= 114.0f && p.y <= 140.0f) {
+        if (abs(p.x - 148.0f) < 1.1f) col = mix(col, ink_s, scene_fade);
+        if (abs(p.x - 476.0f) < 1.1f) col = mix(col, (active > 0.15f) ? ink_r : ((locked > 0.5f) ? ink_g : ink_s), scene_fade);
+        if (abs(p.x - 806.0f) < 1.1f) col = mix(col, (locked > 0.5f) ? ink_g : ink_s, scene_fade);
+    }
+
+    uint idx = gy * u.stride + gx;
+    img[idx] = uchar4(
+        uchar(clamp(col.z, 0.0f, 1.0f) * 255.0f + 0.5f),
+        uchar(clamp(col.y, 0.0f, 1.0f) * 255.0f + 0.5f),
+        uchar(clamp(col.x, 0.0f, 1.0f) * 255.0f + 0.5f),
+        255u
+    );
+}
+"
+
+priv fn clock() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(120.0) }
+
+@derive(Copy)
+pub struct PromoRig {
+    pub sweep_id: bloodshot.gpu.ShaderId
+    pub left_w: f32
+    pub mid_w: f32
+    pub right_w: f32
+    pub title_w: f32
+    pub sub_w: f32
+}
+
+impl bloodshot.Painter for PromoRig {
+    fn draw(r: PromoRig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let t_s = bloodshot.secs(t)
+        let g = clock()
+
+        // 7.0s = 14 beats @ 120 BPM:
+        // Beat 0..2 (0.0..1.0s): Indexed storage matrix + crimson junk blocks highlighted
+        // Beat 2..9 (1.0..4.5s): Optical crimson sweep bar clears every junk sector into halftone dust
+        // Beat 9..10 (4.5..5.0s): Shield dial locks emerald (`verified`)
+        // Beat 10..14 (5.0..7.0s): Clean dim into BigMac closing lockup
+        let sweep_u = bloodshot.ramp(t, g.beat_ns(2), bloodshot.ms(3400))
+        let active = bloodshot.ramp(t, g.beat_ns(2), bloodshot.ms(180))
+            * (1.0 - bloodshot.ramp(t, g.beat_ns(9) - bloodshot.ms(120), bloodshot.ms(260)))
+        let locked = bloodshot.ramp(t, g.beat_ns(9) - bloodshot.ms(100), bloodshot.ms(320))
+        let scene_fade = 1.0 - 0.88 * bloodshot.ramp(t, g.beat_ns(10) + bloodshot.ms(120), bloodshot.ms(560))
+        let outro = bloodshot.ramp(t, g.beat_ns(10) + bloodshot.ms(320), bloodshot.ms(520))
+
+        let root_st = v.style(ui.Style { bg: .Some(BG) })
+        v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            let params = bloodshot.gpu.CustomParams.zero()
+                .set(0, sweep_u)
+                .set(1, active)
+                .set(2, locked)
+                .set(3, scene_fade)
+            stage.shader(stage.canvas, r.sweep_id.stamp(params), t_s, 1.0)
+
+            // Layer 1: Original BigMac monospace telemetry labels
+            let lbl_alpha = bloodshot.ramp(t, 0, bloodshot.ms(180)) * (1.0 - bloodshot.ramp(t, g.beat_ns(10), bloodshot.ms(300)))
+            if lbl_alpha > 0.005 {
+                stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: lbl_alpha })
+
+                // Left column: local mac
+                bloodshot.draw_text(mut v, mut stage, "l_lbl", "mac: local", bloodshot.TextSpec {
+                    x: 148.0 - r.left_w * 0.5, y: 80.0, size_pt: 18.0, face: ui.FACE_MONO, ink: PAPER
+                })
+
+                // Center column: sector sweep state
+                let mid_text = if locked > 0.5 { "sectors: clear" } else if active > 0.15 { "purge: sweeping" } else { "caches: indexed" }
+                let mid_ink = if locked > 0.5 { GREEN } else if active > 0.15 { CRIMSON } else { PAPER }
+                bloodshot.draw_text(mut v, mut stage, "m_lbl", mid_text, bloodshot.TextSpec {
+                    x: 476.0 - r.mid_w * 0.5, y: 80.0, size_pt: 18.0, face: ui.FACE_MONO, ink: mid_ink
+                })
+
+                // Right column: shield status
+                let r_text = if locked > 0.5 { "shield: sealed" } else { "shield: armed" }
+                let r_ink = if locked > 0.5 { GREEN } else { MUTED }
+                bloodshot.draw_text(mut v, mut stage, "r_lbl", r_text, bloodshot.TextSpec {
+                    x: 806.0 - r.right_w * 0.5, y: 80.0, size_pt: 18.0, face: ui.FACE_MONO, ink: r_ink
+                })
+
+                bloodshot.draw_text(mut v, mut stage, "foot", "BIGMAC // CLEANUP · NETWORK · SECURITY · LOCAL ON MACOS", bloodshot.TextSpec {
+                    x: 64.0, y: 476.0, size_pt: 12.0, face: ui.FACE_MONO, ink: MUTED
+                })
+                stage.layer_end(v)
+            }
+
+            // Layer 2: Closing BigMac lockup
+            if outro > 0.005 {
+                let rise = (1.0 - outro) * 14.0
+                stage.layer_begin(v, bloodshot.gpu.LayerTransform { ty: rise, opacity: outro })
+                bloodshot.draw_text(mut v, mut stage, "brand", "BigMac", bloodshot.TextSpec {
+                    x: 480.0 - r.title_w * 0.5, y: 212.0, size_pt: 54.0, face: ui.FACE_SEMIBOLD, ink: PAPER
+                })
+                bloodshot.draw_text(mut v, mut stage, "sub", "Clean. Inspect. Defend. Locally on macOS.", bloodshot.TextSpec {
+                    x: 480.0 - r.sub_w * 0.5, y: 286.0, size_pt: 18.0, face: ui.FACE_MONO, ink: ui.Color.srgb(184u8, 190u8, 200u8, 1.0)
+                })
+                bloodshot.draw_text(mut v, mut stage, "ok", "sectors: clear · shield: sealed", bloodshot.TextSpec {
+                    x: 480.0 - 134.0, y: 330.0, size_pt: 14.0, face: ui.FACE_MONO, ink: GREEN
+                })
+                stage.layer_end(v)
+            }
+        }
+    }
+}
+
+priv fn build_scene(wav_path: Option<str>) -> bloodshot.Scene<PromoRig> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let g = clock()
+    let dur = g.beat_ns(14)
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Indexed")
+    seq.seek(g.beat_ns(2))
+    let _ = seq.beat("Sweep")
+    seq.seek(g.beat_ns(9))
+    let _ = seq.beat("Sealed")
+    seq.seek(g.beat_ns(10))
+    let _ = seq.beat("Outro")
+    seq.seek(dur)
+
+    let shaders = bloodshot.gpu.ShaderTable {}
+    let sweep_id = shaders.add(bloodshot.gpu.CustomShaderSpec {
+        id: 0u32, name: "bigmac_sweep", entry: "sweep_pass", msl: SWEEP_MSL
+    })?
+
+    let clips: Vec<bloodshot.AudioClip> = match wav_path {
+        .Some(wav) => {
+            let track = audio.sfx.Track.new(dur, 48000u32)
+            track.add_harmonic_tick(g.beat_s(1), 240.0, -0.35, -20.0)
+            track.add_anticipation_riser(g.beat_s(2), 0.32, -18.0)
+            track.add_cinema_impact(g.beat_s(2), 0.85, -10.0)
+            track.add_harmonic_tick(g.beat_s(4), 360.0, -0.1, -18.0)
+            track.add_harmonic_tick(g.beat_s(6), 440.0, 0.1, -18.0)
+            track.add_harmonic_tick(g.beat_s(8), 520.0, 0.25, -17.0)
+            track.add_anticipation_riser(g.beat_s(9), 0.28, -17.0)
+            track.add_harmonic_tick(g.beat_s(9), 660.0, 0.35, -11.0)
+            bloodshot.write_wav_i16(wav, track.master_clean(-21.0, -2.2))?
+            [bloodshot.AudioClip.single(wav)]
+        }
+        .None => []
+    }
+
+    bloodshot.Scene<PromoRig> {
+        title: "BigMac Sector Sweep Promo"
+        duration_ns: dur
+        tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { shutter_samples: bloodshot.SubSamples(1u8), ..bloodshot.CanvasSpec.hd1080p60() }
+        shaders
+        rig: PromoRig {
+            sweep_id
+            left_w: bloodshot.exact_advance("mac: local", 18.0, ui.FACE_MONO)
+            mid_w: bloodshot.exact_advance("purge: sweeping", 18.0, ui.FACE_MONO)
+            right_w: bloodshot.exact_advance("shield: sealed", 18.0, ui.FACE_MONO)
+            title_w: bloodshot.exact_advance("BigMac", 54.0, ui.FACE_SEMIBOLD)
+            sub_w: bloodshot.exact_advance("Clean. Inspect. Defend. Locally on macOS.", 18.0, ui.FACE_MONO)
+        }
+        auto_glide: true
+        audio: clips
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let .Some(opts) = params.finish()? else { return 0u8 }
+        if !opts.uses_audio() {
+            return bloodshot.run_scene_cli(build_scene(.None)?, opts)
+        }
+        let tmp_dir = std.sys.temp_dir()
+        let (pid, nonce) = std.sys.Fs.temp_seed("bigmac-promo")
+        let wav = std.path.join_in(std.path.host_flavor(), tmp_dir, "bloodshot-bigmac-promo-${pid}-${nonce}.wav")
+        defer { std.sys.Fs.remove(wav) ?? () }
+        bloodshot.run_scene_cli(build_scene(.Some(wav.clone()))?, opts)
+    } catch {
+        e => { std.sys.Stdio.eprintln("BigMac Promo: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}

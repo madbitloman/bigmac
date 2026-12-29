@@ -114,10 +114,10 @@ enum HostsBlocker {
         SHA256.hash(data: Data(names.joined(separator: "\n").utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// The block BigMac appends, markers included; empty for no names.
+    /// The block BigMac appends, markers included; empty for no valid names.
     static func block(for names: [String]) -> String {
-        guard !names.isEmpty else { return "" }
         let safe = names.filter(isServerName)
+        guard !safe.isEmpty else { return "" }
         return "\(beginPrefix) (\(fingerprint(safe))): managed by BigMac, turn it off in BigMac > Ad Blocking\n"
             + safe.map { "0.0.0.0 \($0)\n" }.joined() + endLine + "\n"
     }
@@ -126,10 +126,12 @@ enum HostsBlocker {
 
     static func status(of hosts: String) -> Status {
         let lines = hosts.split(separator: "\n", omittingEmptySubsequences: false)
-        let begins = lines.filter { $0.hasPrefix(beginPrefix) }
-        let ends = lines.filter { $0 == endLine }
-        guard begins.count == ends.count, begins.count <= 1 else { return Status(malformed: true) }
-        guard let begin = begins.first else { return Status() }
+        let beginIndices = lines.indices.filter { lines[$0].hasPrefix(beginPrefix) }
+        let endIndices = lines.indices.filter { lines[$0] == endLine }
+        guard beginIndices.count == endIndices.count, beginIndices.count <= 1 else { return Status(malformed: true) }
+        guard let bIdx = beginIndices.first, let eIdx = endIndices.first else { return Status() }
+        guard bIdx < eIdx else { return Status(malformed: true) }
+        let begin = lines[bIdx]
         let inside = managedLines(hosts)
         let fingerprint = begin.firstRange(of: /\(([0-9a-f]{12})\)/).map { String(begin[$0].dropFirst().dropLast()) }
         return Status(installed: true, entries: inside.count, fingerprint: fingerprint)
@@ -193,6 +195,7 @@ enum HostsBlocker {
             "E=$(/usr/bin/grep -cx \(q(endLine)) \(h) || true)",
             "[ \"$B\" = \"$E\" ] || exit 1",
             "[ \"$B\" -le 1 ] || exit 1",
+            "if [ \"$B\" -eq 1 ]; then BL=$(/usr/bin/grep -n \(q("^" + beginPrefix)) \(h) | /usr/bin/cut -d: -f1); EL=$(/usr/bin/grep -nx \(q(endLine)) \(h) | /usr/bin/cut -d: -f1); [ \"$BL\" -lt \"$EL\" ] || exit 1; fi",
             "/usr/bin/awk \(q(awkProgram)) \(h) > \"$T\"",
             "/bin/cat \"$S/block\" >> \"$T\"",
             "/bin/chmod 0644 \"$T\"",

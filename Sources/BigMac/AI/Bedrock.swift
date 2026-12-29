@@ -101,7 +101,7 @@ struct BedrockClient: ToolModel {
 /// Removes secrets and personal paths from evidence before it leaves the machine.
 enum Redact {
     static let patterns: [(String, String)] = [
-        (#"AKIA[0-9A-Z]{16}"#, "<aws-key>"),
+        (#"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#, "<aws-key>"),
         (#"(?i)bearer\s+[A-Za-z0-9._~+/=-]+"#, "Bearer <redacted>"),
         (#"\bAIza[0-9A-Za-z_-]{35}\b"#, "<google-key>"),
         (#"(?i)\b((?:set-)?cookie["']?\s*[=:]\s*)[^\n"']+"#, "$1<redacted>"),
@@ -116,7 +116,8 @@ enum Redact {
         (#"(\b(?:mysql|mysqldump|mariadb)\b[^\n]*?\s-p)[^\s-]\S*"#, "$1<redacted>"),
         (#"\bbot\d{6,}:[A-Za-z0-9_-]{30,}"#, "<bot-token>"),
         (#"\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}"#, "<api-key>"),
-        (#"\bgh[pousr]_[A-Za-z0-9]{20,}"#, "<github-token>"),
+        (#"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"#, "<github-token>"),
+        (#"\bxox[baprs]-[A-Za-z0-9-]{10,}"#, "<slack-token>"),
         (#"://[^/\s:@]+:[^/\s@]+@"#, "://<user>:<redacted>@"),
         (#"[A-Za-z0-9+/_-]{40,}={0,2}"#, "<blob>"),
     ]

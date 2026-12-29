@@ -55,7 +55,7 @@ private struct GeneralSettings: View {
                 HStack(spacing: 12) {
                     CeramicBurgerReliefView(size: 42)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("BigMac \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.2")").font(.headline)
+                        Text("BigMac \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.3")").font(.headline)
                         Text("Local first. No automatic scans or background daemons. Optional AI sends data only when enabled; details are in each AI tab.")
                             .font(Theme.small).foregroundStyle(Theme.secondary)
                     }

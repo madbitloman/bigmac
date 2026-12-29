@@ -285,6 +285,9 @@ struct AuditView: View {
                 .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
+            if let hint = remediationHint(for: o, severity: model.severity(o)) {
+                Text(hint).font(Theme.small).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 6) {
                 if o.id == "posture:firewall" || o.id == "posture:stealth", model.severity(o) > .none {
                     Button {
@@ -303,7 +306,7 @@ struct AuditView: View {
                 if o.kind == .persistence, let url = o.path, url.pathExtension == "plist" {
                     Button { startRemoval(o) } label: { ActionLabel("Remove…", symbol: "trash") }.buttonStyle(.ghost).disabled(model.busy)
                 }
-                if let pid = o.pid, [.process, .network].contains(o.kind) {
+                if let pid = o.pid, [.process, .network, .agentDefense].contains(o.kind) {
                     Button { confirming = .quit(o) } label: { ActionLabel("Quit \(pid)", symbol: "xmark.octagon") }.buttonStyle(.ghost)
                 }
                 Button { copy(o) } label: { ActionLabel("Copy", symbol: "doc.on.doc") }.buttonStyle(.ghost)
@@ -332,8 +335,32 @@ struct AuditView: View {
             Divider()
             Button("Remove launch item and what it installed…", role: .destructive) { startRemoval(o) }
         }
-        if let pid = o.pid, [.process, .network].contains(o.kind) {
+        if let pid = o.pid, [.process, .network, .agentDefense].contains(o.kind) {
             Button("Quit process \(pid)…", role: .destructive) { confirming = .quit(o) }
+        }
+    }
+
+    private func remediationHint(for o: AuditItem, severity: RiskLevel) -> String? {
+        guard severity >= .medium else { return nil }
+        switch o.kind {
+        case .browser:
+            if o.id.hasPrefix("browser:nativehost:") {
+                return "Tip: Native messaging hosts bridge browser extensions directly to local executables. Remove the JSON manifest if you don't recognize the target binary."
+            }
+            return "Tip: If unexpected, remove this extension in the browser and revoke active sessions / OAuth tokens."
+        case .agentDefense:
+            if o.id.hasPrefix("agent:ssh:") || o.id.hasPrefix("agent:aws:") || o.id.hasPrefix("agent:plaintext:") || o.id.hasPrefix("agent:kube:") || o.id.hasPrefix("agent:docker:") {
+                return "Tip: Tighten permissions (`chmod 600`), add passphrases to SSH keys, and prefer short-lived SSO or macOS Keychain credentials over static tokens on disk."
+            }
+            if o.id.hasPrefix("agent:mcp:") {
+                return "Tip: Pin trusted MCP server packages, avoid raw shell wrappers or unencrypted remote HTTP endpoints, and verify the binary."
+            }
+            if o.id.hasPrefix("agent:browser-debug:") || o.id.hasPrefix("agent:exposed-port:") {
+                return "Tip: Bind local dev/AI/CDP ports to 127.0.0.1 only and restart browsers without --remote-debugging-port when not actively debugging."
+            }
+            return nil
+        default:
+            return nil
         }
     }
 

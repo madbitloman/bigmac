@@ -124,9 +124,10 @@ enum TrafficFilter {
     /// Pure splice for `/etc/pf.conf` (mirrors the awk root executes).
     static func splicePfConf(_ current: String, active: Bool) -> String? {
         let lines = current.split(separator: "\n", omittingEmptySubsequences: false)
-        let begins = lines.filter { $0 == beginMarker }.count
-        let ends = lines.filter { $0 == endMarker }.count
-        guard begins == ends, begins <= 1 else { return nil }
+        let beginIndices = lines.indices.filter { lines[$0] == beginMarker }
+        let endIndices = lines.indices.filter { lines[$0] == endMarker }
+        guard beginIndices.count == endIndices.count, beginIndices.count <= 1 else { return nil }
+        if let b = beginIndices.first, let e = endIndices.first, b >= e { return nil }
         var kept: [Substring] = []
         var skipping = false
         var list = lines
@@ -235,6 +236,7 @@ enum TrafficFilter {
             "E=$(/usr/bin/grep -cx \(q(endMarker)) \(q(pfConf)) || true)",
             "[ \"$B\" = \"$E\" ] || exit 1",
             "[ \"$B\" -le 1 ] || exit 1",
+            "if [ \"$B\" -eq 1 ]; then BL=$(/usr/bin/grep -nx \(q(beginMarker)) \(q(pfConf)) | /usr/bin/cut -d: -f1); EL=$(/usr/bin/grep -nx \(q(endMarker)) \(q(pfConf)) | /usr/bin/cut -d: -f1); [ \"$BL\" -lt \"$EL\" ] || exit 1; fi",
             "/usr/bin/awk \(q(pfAwkProgram)) \(q(pfConf)) > \"$S/pf.conf\"",
             "/bin/cat \"$S/snippet\" >> \"$S/pf.conf\"",
             "/bin/chmod 0644 \"$S/pf.conf\" \"$S/anchor\"",

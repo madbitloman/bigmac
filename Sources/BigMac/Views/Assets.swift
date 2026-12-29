@@ -38,6 +38,95 @@ enum AssetLibrary {
         let clamped = max(0, min(burgerReliefFrameCount - 1, index))
         return image(String(format: "burger_relief/frame_%02d.png", clamped))
     }
+
+    static let purgeSweepFrameCount = 24
+    static func purgeSweepFrame(_ index: Int) -> NSImage? {
+        let clamped = max(0, min(purgeSweepFrameCount - 1, index))
+        return image(String(format: "purge_sweep/frame_%02d.png", clamped))
+    }
+}
+
+/// Plays the 24-frame Bloodshot halftone sector-sweep animation once whenever items are
+/// trashed, purged, or uninstalled (respects Reduce Motion with a crisp static cleared frame).
+struct PurgeSweepBanner: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var scale
+    let summary: String
+    var actionTitle: String? = "Open Trash"
+    var action: (() -> Void)? = { NSWorkspace.shared.open(FS.trashDir) }
+    let dismiss: () -> Void
+
+    @State private var frameIndex = 0
+    @State private var playID = UUID()
+
+    private var staticFrame: Int { AssetLibrary.purgeSweepFrameCount - 1 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack(alignment: .bottomLeading) {
+                Color(light: 0x090A0C, dark: 0x090A0C)
+                if let img = AssetLibrary.purgeSweepFrame(reduceMotion ? staticFrame : frameIndex) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: 136)
+                        .clipped()
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 136)
+            .clipped()
+
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.green)
+                Text(summary)
+                    .font(Theme.small)
+                    .foregroundStyle(Theme.text.opacity(0.92))
+                    .textSelection(.enabled)
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                if !reduceMotion {
+                    Button {
+                        playID = UUID()
+                    } label: {
+                        ActionLabel("Replay", symbol: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.ghost)
+                }
+                if let actionTitle, let action {
+                    Button(actionTitle, action: action).buttonStyle(.ghost)
+                }
+                Button("Dismiss", action: dismiss)
+                    .buttonStyle(.plain)
+                    .font(Theme.small)
+                    .foregroundStyle(Theme.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Theme.card)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .strokeBorder(colorScheme == .light ? Theme.border : Color.white.opacity(0.08), lineWidth: 1 / max(1, scale))
+        )
+        .task(id: playID) {
+            guard !reduceMotion else {
+                frameIndex = staticFrame
+                return
+            }
+            frameIndex = 0
+            for i in 1..<AssetLibrary.purgeSweepFrameCount {
+                try? await Task.sleep(for: .milliseconds(45))
+                if Task.isCancelled { break }
+                frameIndex = i
+            }
+        }
+    }
 }
 
 /// Plays the 24-frame Blender 5.1.1 matte ceramic burger relief settling animation once on appear (0.8s @ 30fps).

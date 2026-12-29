@@ -9,6 +9,9 @@ struct DuplicatesView: View {
             toolbarActions
         } content: {
             CardColumn {
+                if let summary = model.lastPurgedSummary {
+                    PurgeSweepBanner(summary: summary) { model.lastPurgedSummary = nil }
+                }
                 foldersCard
                 if model.groups.isEmpty && !model.scanning {
                     emptyStateCard

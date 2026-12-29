@@ -79,8 +79,7 @@ struct CleanView: View {
         } content: {
             CardColumn {
                 if let summary = model.lastCleanedSummary {
-                    Callout(symbol: "checkmark.circle.fill", text: summary, tint: Theme.green, actionTitle: "Open Trash",
-                            dismiss: { model.lastCleanedSummary = nil }) { NSWorkspace.shared.open(FS.trashDir) }
+                    PurgeSweepBanner(summary: summary) { model.lastCleanedSummary = nil }
                 }
                 if model.anyDenied { FDACallout() }
                 if model.results.isEmpty && !model.scanning {

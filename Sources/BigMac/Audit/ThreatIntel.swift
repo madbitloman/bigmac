@@ -90,6 +90,27 @@ enum ThreatIntel {
                          $0.contains("unsigned binary") || $0.contains("ad-hoc signed") || $0.contains("invalid code signature")
                      }
              }),
+        Rule(name: "browser extension with session-cookie hijacking capability", technique: "T1539",
+             floor: .high, kinds: [.browser],
+             matches: re(#"session hijacking capability|reads all browser cookies via extension API"#)),
+        Rule(name: "browser extension with DevTools debugger, proxy, or sideloaded/policy-forced execution", technique: "T1176",
+             floor: .high, kinds: [.browser],
+             matches: re(#"attaches browser DevTools debugger|modifies browser proxy routing|force-installs extensions|decodes and dynamically executes obfuscated JavaScript"#)),
+        Rule(name: "browser native messaging host bridging directly to an interpreter or untrusted binary", technique: "T1059",
+             floor: .high, kinds: [.browser],
+             matches: re(#"browser native messaging host directly invokes an interpreter|system-wide native messaging host runs a user-writable target"#)),
+        Rule(name: "browser launched with remote debugging (CDP) or disabled web security (session hijack vector)", technique: "T1185",
+             floor: .high, kinds: [.agentDefense],
+             matches: re(#"DevTools Protocol \(CDP\)|Same-Origin Policy is disabled|force-loaded an unpacked extension"#)),
+        Rule(name: "static plaintext credentials or overly broad key permissions on disk (access debt for automated agents)", technique: "T1552.001",
+             floor: .medium, kinds: [.agentDefense],
+             matches: re(#"static AWS access keys|plaintext credentials on disk|npm _authToken stored in plaintext|private key is readable by group/others|base64-encoded registry passwords"#)),
+        Rule(name: "untrusted or shell-injecting AI/MCP server tool configuration", technique: "T1195",
+             floor: .high, kinds: [.agentDefense],
+             matches: re(#"MCP server (executes a binary from a temporary|invokes a raw shell)|remote MCP server (uses unencrypted HTTP|connects to a raw public IP)"#)),
+        Rule(name: "active autonomous offensive, red-team, or reverse-tunnel tooling", technique: "T1572",
+             floor: .high, kinds: [.agentDefense],
+             matches: re(#"running (autonomous|C2|Metasploit|automated vulnerability|high-speed network|TCP/UDP reverse|Fast Reverse Proxy|internet reverse|interactive HTTPS|headless HTTPS|network attack)"#)),
     ]
 
     /// Signal text used for matches, so the UI and Haiku can tell list hits from heuristics.

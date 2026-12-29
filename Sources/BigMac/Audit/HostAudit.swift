@@ -11,6 +11,7 @@ struct AuditItem: Identifiable, Sendable, Hashable {
         case interception = "Traffic interception (proxy, DNS, certs, profiles)"
         case remoteAccess = "Remote-access tools"
         case browser = "Browser extensions"
+        case agentDefense = "Agent & credential defense"
         case systemExtension = "System & kernel extensions"
         case privacy = "Privacy permissions"
 
@@ -23,6 +24,7 @@ struct AuditItem: Identifiable, Sendable, Hashable {
             case .interception: "lock.trianglebadge.exclamationmark"
             case .remoteAccess: "display.2"
             case .browser: "puzzlepiece.extension"
+            case .agentDefense: "shield.checkered"
             case .systemExtension: "gearshape.2"
             case .privacy: "hand.raised"
             }
@@ -54,7 +56,7 @@ enum HostAudit {
     static func run() async -> AuditReport {
         let signatures = SignatureCache()
         let entries = parsePS(Shell.run("ps", ["-axo", "pid=,ppid=,user=,comm="]) ?? "")
-        let parts = await ScanWork.asyncMap(Array(0..<9), workers: 9) { index in
+        let parts = await ScanWork.asyncMap(Array(0..<10), workers: 10) { index in
             var part = AuditReport()
             guard !ScanWork.isCancelled else { return part }
             switch index {
@@ -64,9 +66,10 @@ enum HostAudit {
             case 3: part.observations = await network(signatures)
             case 4: part.observations = interception(&part.notes)
             case 5: part.observations = remoteAccess(entries: entries)
-            case 6: part.observations = browserExtensions()
+            case 6: part.observations = await BrowserExtensionAudit.scan(signatures: signatures)
             case 7: part.observations = systemExtensions()
-            default: part.observations = privacy(&part.notes)
+            case 8: part.observations = privacy(&part.notes)
+            default: part.observations = await AgentDefenseAudit.scan(signatures: signatures)
             }
             part.observations.sort { $0.id < $1.id }
             return part
@@ -603,52 +606,8 @@ enum HostAudit {
 
     // MARK: Browser extensions
 
-    static let browserRoots: [(String, String)] = [
-        ("Chrome", "Google/Chrome"), ("Brave", "BraveSoftware/Brave-Browser"), ("Edge", "Microsoft Edge"),
-        ("Arc", "Arc/User Data"), ("Vivaldi", "Vivaldi"), ("Chromium", "Chromium"),
-    ]
-    static let powerfulPermissions: Set<String> = [
-        "webRequest", "webRequestBlocking", "declarativeNetRequest", "debugger", "proxy", "nativeMessaging",
-        "cookies", "management", "clipboardRead", "history", "scripting", "tabCapture", "desktopCapture",
-    ]
-
     static func browserExtensions() -> [AuditItem] {
-        var out: [AuditItem] = []
-        let support = FS.home.appending(path: "Library/Application Support")
-        for (browser, rel) in browserRoots {
-            let root = support.appending(path: rel)
-            for profile in FS.children(of: root) ?? [] {
-                let name = profile.lastPathComponent
-                guard name == "Default" || name.hasPrefix("Profile ") else { continue }
-                for ext in FS.children(of: profile.appending(path: "Extensions")) ?? [] {
-                    if ScanWork.isCancelled { return [] }
-                    guard let version = FS.children(of: ext)?.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }).first,
-                          let data = try? Data(contentsOf: version.appending(path: "manifest.json")),
-                          let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-                    let perms = (manifest["permissions"] as? [Any] ?? []).compactMap { $0 as? String }
-                    let hosts = (manifest["host_permissions"] as? [String] ?? [])
-                        + ((manifest["content_scripts"] as? [[String: Any]])?.flatMap { $0["matches"] as? [String] ?? [] } ?? [])
-                        + perms.filter { $0.contains("://") || $0 == "<all_urls>" }
-                    let broad = hosts.contains { ["<all_urls>", "*://*/*", "http://*/*", "https://*/*"].contains($0) }
-                    let powerful = perms.filter(powerfulPermissions.contains)
-                    let update = manifest["update_url"] as? String
-                    let storeURLs = ["clients2.google.com", "edge.microsoft.com"]
-                    let sideloaded = update == nil || !storeURLs.contains { update!.contains($0) }
-                    var signals: [String] = []
-                    if broad { signals.append("can read and change data on all websites") }
-                    if !powerful.isEmpty { signals.append("powerful permissions: \(powerful.joined(separator: ", "))") }
-                    if sideloaded { signals.append("not installed from the browser's web store") }
-                    let severity: RiskLevel = broad && sideloaded ? .high : broad && !powerful.isEmpty ? .medium : signals.isEmpty ? .none : .low
-                    let title = extensionName(manifest, dir: version)
-                    out.append(AuditItem(id: "browser:\(browser):\(name):\(ext.lastPathComponent)", kind: .browser,
-                                           title: "\(title) (\(browser))",
-                                           evidence: ["id: \(ext.lastPathComponent), version \(manifest["version"] as? String ?? "?"), profile \(name)",
-                                                      "update source: \(update ?? "none")"],
-                                           signals: signals, severity: severity, path: version, routine: severity == .none))
-                }
-            }
-        }
-        return out
+        BrowserExtensionAudit.scanChromiumExtensions() + BrowserExtensionAudit.scanFirefoxExtensions()
     }
 
     static func extensionName(_ manifest: [String: Any], dir: URL) -> String {

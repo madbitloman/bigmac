@@ -27,6 +27,9 @@ struct AppsView: View {
             }
         } content: {
             CardColumn {
+                if let summary = model.lastUninstalledSummary {
+                    PurgeSweepBanner(summary: summary) { model.lastUninstalledSummary = nil }
+                }
                 if model.apps.isEmpty && !model.scanning {
                     EmptyState(symbol: "square.grid.2x2", title: "No apps scanned",
                                message: "Lists apps in /Applications and ~/Applications with Spotlight last-used dates and support files.") {

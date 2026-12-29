@@ -253,6 +253,7 @@ final class DuplicatesModel {
     var groups: [DuplicateGroup] = []
     var selected: Set<URL> = []
     var hasScanned = false
+    var lastPurgedSummary: String?
     private(set) var activity = Activity.idle
     var status = ""
 
@@ -353,6 +354,7 @@ final class DuplicatesModel {
         selected.subtract(gone)
         status = "Moved \(result.trashed.count) files (\(result.freed.bytes)) to Trash — empty it to reclaim the space"
             + (result.failures.isEmpty ? "" : " — \(result.failures.count) failed")
+        if !gone.isEmpty { lastPurgedSummary = status }
     }
 }
 
@@ -364,6 +366,7 @@ final class AppsModel {
     var jevRisk: [URL: JevJudgments.Verdict] = [:]
     var unusedDays = 90
     var onlyUnused = false
+    var lastUninstalledSummary: String?
     private(set) var activity = Activity.idle
     var status = ""
 
@@ -453,6 +456,7 @@ final class AppsModel {
         status = result.failures.isEmpty
             ? "Moved \(app.name) to Trash (\((app.size + (includeLeftovers ? app.leftoverSize : 0)).bytes))"
             : "Could not remove: \(result.failures.map { $0.1 }.joined(separator: ", "))"
+        if !result.trashed.isEmpty { lastUninstalledSummary = status }
     }
 }
 

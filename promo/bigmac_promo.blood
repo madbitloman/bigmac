@@ -1,14 +1,15 @@
-/// BigMac Sector Sweep Promo. Original halftone-dithered macOS storage sweep & shield monolith film in Bloodshot.
+/// BigMac Nostromo Purge. Alien/MU-TH-UR 6000-inspired halftone CRT & bio-containment incineration film in Bloodshot.
 /// Stage coordinates: 960 x 540 points (1920 x 1080 at 2x).
 namespace bloodshot.bigmac_promo
 
-priv const BG: ui.Color = ui.Color.srgb(9u8, 10u8, 12u8, 1.0)
-priv const PAPER: ui.Color = ui.Color.srgb(236u8, 239u8, 243u8, 1.0)
-priv const MUTED: ui.Color = ui.Color.srgb(138u8, 144u8, 154u8, 1.0)
-priv const CRIMSON: ui.Color = ui.Color.srgb(238u8, 88u8, 104u8, 1.0)
-priv const GREEN: ui.Color = ui.Color.srgb(92u8, 181u8, 133u8, 1.0)
+priv const BG: ui.Color = ui.Color.srgb(7u8, 9u8, 8u8, 1.0)
+priv const PHOSPHOR: ui.Color = ui.Color.srgb(228u8, 232u8, 220u8, 1.0)
+priv const MUTED: ui.Color = ui.Color.srgb(122u8, 134u8, 126u8, 1.0)
+priv const CRIMSON: ui.Color = ui.Color.srgb(238u8, 84u8, 96u8, 1.0)
+priv const EMERALD: ui.Color = ui.Color.srgb(88u8, 204u8, 142u8, 1.0)
+priv const AMBER: ui.Color = ui.Color.srgb(226u8, 178u8, 92u8, 1.0)
 
-priv const SWEEP_MSL: str = "
+priv const NOSTROMO_MSL: str = "
 inline float bm_bayer8(uint2 p) {
     const uint x = p.x & 7u;
     const uint y = p.y & 7u;
@@ -30,35 +31,54 @@ inline float sd_rbox(float2 p, float2 b, float r) {
     return length(max(q, float2(0.0f))) + min(max(q.x, q.y), 0.0f) - r;
 }
 
+// Chamfered Ron Cobb / Nostromo octagon SDF
+inline float sd_chamfer(float2 p, float2 b, float c) {
+    float2 q = abs(p) - b;
+    float box_d = max(q.x, q.y);
+    float diag = (abs(p.x) + abs(p.y) - (b.x + b.y - c)) * 0.70710678f;
+    return max(box_d, diag);
+}
+
 inline float sd_seg(float2 p, float2 a, float2 b) {
     float2 pa = p - a, ba = b - a;
     float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1.0e-5f), 0.0f, 1.0f);
     return length(pa - ba * h);
 }
 
-// BigMac's own minimalist geometric burger emblem SDF (dome bun + 3 sesame cuts + 2 crisp bars)
-inline float bigmac_emblem_mask(float2 q) {
-    // q centered at (0,0), emblem fits within [-42, 42] x [-34, 34]
-    // Top bun dome (y < -4, semi-ellipse)
-    float2 dq = float2(q.x / 36.0f, (q.y + 4.0f) / 27.0f);
-    float dome = (q.y <= -4.0f) ? (length(dq) - 1.0f) : 1.0f;
-    float dome_px = dome * 30.0f;
-    // Cut 3 tilted sesame dots out of dome
-    float s_mid = length((q - float2(0.0f, -21.0f)) * float2(0.7f, 1.3f)) - 2.6f;
-    float s_l = length((q - float2(-13.5f, -16.5f)) * float2(0.75f, 1.35f)) - 2.5f;
-    float s_r = length((q - float2(13.5f, -16.5f)) * float2(0.75f, 1.35f)) - 2.5f;
-    bool sesame = (s_mid < 0.0f || s_l < 0.0f || s_r < 0.0f);
-
-    // Middle patty capsule
-    float bar1 = sd_rbox(q - float2(0.0f, 8.0f), float2(36.0f, 5.2f), 5.0f);
-    // Bottom bun capsule
-    float bar2 = sd_rbox(q - float2(0.0f, 23.0f), float2(36.0f, 5.2f), 5.0f);
-
-    bool in_shape = ((dome_px < 0.0f && !sesame) || bar1 < 0.0f || bar2 < 0.0f);
-    return in_shape ? 1.0f : 0.0f;
+// BigMac Semiotic Standard stencil emblem (compact)
+inline float bigmac_stencil(float2 q) {
+    float2 dq = float2(q.x / 18.0f, (q.y + 2.0f) / 13.5f);
+    float dome = (q.y <= -2.0f) ? (length(dq) - 1.0f) * 15.0f : 10.0f;
+    float s1 = length((q - float2(0.0f, -10.5f)) * float2(0.7f, 1.3f)) - 1.4f;
+    float s2 = length((q - float2(-6.8f, -8.2f)) * float2(0.75f, 1.35f)) - 1.3f;
+    float s3 = length((q - float2(6.8f, -8.2f)) * float2(0.75f, 1.35f)) - 1.3f;
+    bool ses = (s1 < 0.0f || s2 < 0.0f || s3 < 0.0f);
+    float b1 = sd_rbox(q - float2(0.0f, 4.0f), float2(18.0f, 2.7f), 2.5f);
+    float b2 = sd_rbox(q - float2(0.0f, 11.5f), float2(18.0f, 2.7f), 2.5f);
+    return ((dome < 0.0f && !ses) || b1 < 0.0f || b2 < 0.0f) ? 1.0f : 0.0f;
 }
 
-kernel void sweep_pass(
+// Organic writhing bio-parasite / corrupted threat mass inside the containment chamber
+inline float anomaly_field(float2 p, float t) {
+    float2 q = p;
+    float a = atan2(q.y, q.x);
+    float r = length(q);
+    // Multi-lobed alien organic silhouette with crawling tendrils
+    float wave = 0.0f;
+    wave += 14.0f * sin(a * 5.0f + t * 2.4f);
+    wave += 9.0f * cos(a * 9.0f - t * 3.7f);
+    wave += 6.0f * sin(a * 13.0f + t * 5.1f);
+    float body = r - (54.0f + wave * smoothstep(10.0f, 65.0f, r));
+    // Secondary spore satellites orbiting the core
+    float sp1 = length(q - float2(cos(t * 1.3f) * 62.0f, sin(t * 1.7f) * 44.0f)) - 15.0f;
+    float sp2 = length(q - float2(cos(t * 1.1f + 2.2f) * 58.0f, sin(t * 1.9f + 1.0f) * 48.0f)) - 13.0f;
+    float sp3 = length(q - float2(cos(t * 1.5f + 4.3f) * 66.0f, sin(t * 1.4f + 3.1f) * 40.0f)) - 12.0f;
+    // Smooth organic union
+    float d = min(body, min(sp1, min(sp2, sp3)));
+    return d;
+}
+
+kernel void nostromo_pass(
     device uchar4 *img [[buffer(0)]],
     constant BmCustomUni &u [[buffer(1)]],
     uint2 gid [[thread_position_in_grid]]
@@ -74,204 +94,229 @@ kernel void sweep_pass(
     const float H = max(u.rh_pt, 1.0f);
     const float2 p = float2(pt.x * (960.0f / W), pt.y * (540.0f / H));
 
-    const float sweep_u = clamp(u.params[0], 0.0f, 1.0f);    // 0 -> 1 sweep position across sector matrix
-    const float active = clamp(u.params[1], 0.0f, 1.0f);     // beam intensity
-    const float locked = clamp(u.params[2], 0.0f, 1.0f);     // shield seal completion
-    const float scene_fade = clamp(u.params[3], 0.0f, 1.0f); // dim for outro
+    const float clamp_u = clamp(u.params[0], 0.0f, 1.0f);    // containment shutters closing/locking
+    const float burn_u = clamp(u.params[1], 0.0f, 1.0f);     // incineration sweep progress 0..1
+    const float burn_on = clamp(u.params[2], 0.0f, 1.0f);    // plasma emitter active
+    const float sterile = clamp(u.params[3], 0.0f, 1.0f);    // chamber sterile / emerald clear
+    const float scene_fade = clamp(u.params[4], 0.0f, 1.0f); // dim for outro
     const float t = u.time_s;
 
+    // 2px crisp Bayer 8x8 dither grid + subtle 1979 CRT phosphor scanline & grain
     const uint2 cell = uint2(gx / 2u, gy / 2u);
     const float bayer = bm_bayer8(cell);
-    const float grain = (bm_u01(bm_hash32(gx * 1973u + gy * 9277u + uint(t * 60.0f) * 26699u)) - 0.5f) * 0.028f;
+    const float scanline = (gy % 4u == 0u) ? 0.86f : 1.0f;
+    const float grain = (bm_u01(bm_hash32(gx * 1973u + gy * 9277u + uint(t * 60.0f) * 26699u)) - 0.5f) * 0.032f;
 
-    float3 col = float3(0.036f, 0.040f, 0.048f) + float3(grain);
-    const float3 ink_w = float3(0.93f, 0.94f, 0.96f);
-    const float3 ink_s = float3(0.56f, 0.60f, 0.66f);
-    const float3 ink_r = float3(0.933f, 0.345f, 0.408f);
-    const float3 ink_g = float3(0.360f, 0.710f, 0.522f);
+    // Deep CRT phosphor obsidian ground
+    float3 col = float3(0.026f, 0.034f, 0.031f) + float3(grain);
+    const float3 ink_p = float3(0.894f, 0.910f, 0.863f); // warm Nostromo phosphor off-white
+    const float3 ink_m = float3(0.420f, 0.470f, 0.440f); // muted CRT slate-green
+    const float3 ink_r = float3(0.933f, 0.329f, 0.376f); // bio-hazard containment crimson
+    const float3 ink_g = float3(0.345f, 0.800f, 0.557f); // MU-TH-UR sterile phosphor emerald
+    const float3 ink_a = float3(0.886f, 0.698f, 0.361f); // Nostromo amber accent
 
-    // Subtle architectural drafting blueprint ticks in background
-    if ((uint(p.x) % 48u == 0u) && (uint(p.y) % 48u == 0u)) {
-        col = mix(col, ink_s, 0.14f * scene_fade);
+    // Subtle CRT radial vignette
+    float2 vn = (p - float2(480.0f, 270.0f)) / float2(520.0f, 320.0f);
+    float vig = clamp(1.0f - dot(vn, vn) * 0.28f, 0.55f, 1.0f);
+
+    // ── 1. Outer Nostromo CRT Telemetry Bezel & Registration Crosshairs ──
+    float d_outer = sd_chamfer(p - float2(480.0f, 270.0f), float2(448.0f, 238.0f), 26.0f);
+    if (abs(d_outer) < 1.3f) {
+        if (0.78f > bayer) col = mix(col, ink_m, 0.85f * scene_fade);
+    }
+    // Corner crosshairs (+)
+    const float2 corners[4] = {
+        float2(54.0f, 54.0f), float2(906.0f, 54.0f),
+        float2(54.0f, 486.0f), float2(906.0f, 486.0f)
+    };
+    for (int ci = 0; ci < 4; ci++) {
+        float2 cd = abs(p - corners[ci]);
+        if ((cd.x < 7.0f && cd.y < 0.9f) || (cd.y < 7.0f && cd.x < 0.9f)) {
+            col = mix(col, ink_p, 0.65f * scene_fade);
+        }
     }
 
-    // ── 1. Left: Machined Ceramic BigMac Monolith (x: 64..236, y: 150..390) ──
-    const float2 mono_c = float2(148.0f, 272.0f);
-    const float2 mono_b = float2(82.0f, 114.0f);
-    float d_mono = sd_rbox(p - mono_c, mono_b, 22.0f);
-    if (d_mono <= 2.5f) {
-        if (d_mono > -2.5f) {
-            // Crisp beveled outer rim
-            if (0.85f > bayer) col = mix(col, ink_w, scene_fade);
+    // Top-left Ron Cobb Semiotic Standard BigMac stencil badge
+    float d_badge = sd_chamfer(p - float2(92.0f, 106.0f), float2(34.0f, 30.0f), 9.0f);
+    if (d_badge <= 1.2f) {
+        if (d_badge > -1.8f) {
+            if (0.85f > bayer) col = mix(col, (sterile > 0.5f) ? ink_g : ink_p, scene_fade);
         } else {
-            // Machined matte ceramic surface with top-left directional gradient
-            float2 rel = (p - mono_c) / mono_b;
-            float grad = clamp(0.36f - rel.x * 0.14f - rel.y * 0.22f, 0.06f, 0.62f);
-            // Subtle horizontal machined cooling louvers near bottom of monolith
-            if (rel.y > 0.56f && rel.y < 0.80f && abs(rel.x) < 0.66f) {
-                float louver = fract((p.y - 332.0f) / 7.0f);
-                grad = (louver < 0.42f) ? 0.05f : 0.48f;
+            if (bigmac_stencil(p - float2(92.0f, 106.0f)) > 0.5f) {
+                col = mix(col, ink_p, scene_fade);
             }
-            if (grad > bayer) {
-                col = mix(col, ink_s, 0.55f * scene_fade);
+        }
+    }
+
+    // ── 2. Left Panel: M314 Motion Tracker / Radar Scope (center: 148, 308, r = 104) ──
+    const float2 rad_c = float2(148.0f, 308.0f);
+    float2 rp = p - rad_c;
+    float rr = length(rp);
+    if (rr <= 106.0f) {
+        // Concentric range rings (r = 34, 68, 102)
+        float r_ring = min(abs(rr - 34.0f), min(abs(rr - 68.0f), abs(rr - 102.0f)));
+        if (r_ring < 1.1f) {
+            float3 rc = (sterile > 0.5f) ? ink_g : ink_m;
+            if (0.72f > bayer) col = mix(col, rc, 0.85f * scene_fade);
+        }
+        // Crosshair axes inside scope
+        if ((abs(rp.x) < 0.8f || abs(rp.y) < 0.8f) && rr < 102.0f) {
+            if (0.35f > bayer) col = mix(col, ink_m, 0.55f * scene_fade);
+        }
+        // Sweeping motion-tracker radar wedge
+        float r_ang = atan2(rp.y, rp.x);
+        float sweep_ang = fract(t * 0.55f) * 6.2831853f - 3.1415926f;
+        float delta_a = fract((sweep_ang - r_ang) / 6.2831853f);
+        if (rr < 101.0f && delta_a < 0.24f) {
+            float trail = (1.0f - delta_a / 0.24f);
+            float wedge_tone = trail * trail * 0.55f;
+            if (wedge_tone > bayer) {
+                float3 wc = (sterile > 0.5f) ? ink_g : ((burn_on > 0.1f) ? ink_r : ink_a);
+                col = mix(col, wc, 0.75f * scene_fade);
             }
-            // BigMac geometric burger mark embossed cleanly in upper-center
-            float mark = bigmac_emblem_mask(p - float2(148.0f, 246.0f));
-            if (mark > 0.5f) {
-                float mark_lit = clamp(0.88f - rel.y * 0.15f, 0.65f, 1.0f);
-                if (mark_lit > bayer * 0.65f) {
-                    col = mix(col, ink_w, scene_fade);
+        }
+        // Threat contact blips inside radar that vanish as burn_u progresses!
+        const float2 blips[5] = {
+            float2(-38.0f, -24.0f), float2(44.0f, -18.0f),
+            float2(18.0f, 42.0f), float2(-52.0f, 34.0f), float2(10.0f, -54.0f)
+        };
+        for (int bi = 0; bi < 5; bi++) {
+            float alive = 1.0f - smoothstep(float(bi) * 0.16f + 0.08f, float(bi) * 0.16f + 0.26f, burn_u);
+            if (alive > 0.02f) {
+                float bd = length(rp - blips[bi]);
+                float ping = 0.65f + 0.35f * sin(t * 8.0f + float(bi) * 1.7f);
+                if (bd < 4.5f) {
+                    col = mix(col, ink_r, alive * ping * scene_fade);
+                } else if (bd < 11.0f && abs(bd - 8.5f) < 1.1f) {
+                    col = mix(col, ink_r, alive * 0.45f * ping * scene_fade);
                 }
             }
-            // Small status LED pip on top-right of monolith
-            float led_d = length(p - float2(204.0f, 180.0f));
-            if (led_d < 3.6f) {
-                float3 led_c = (locked > 0.5f) ? ink_g : ((active > 0.15f) ? ink_r : ink_s);
-                col = mix(col, led_c, scene_fade);
+        }
+    }
+
+    // ── 3. Centerpiece: Ribbed Bio-Containment & Incineration Chamber (center: 520, 276) ──
+    const float2 bay_c = float2(520.0f, 276.0f);
+    const float2 bay_outer = float2(226.0f, 152.0f);
+    const float2 bay_inner = float2(190.0f, 118.0f);
+    float d_bay_out = sd_chamfer(p - bay_c, bay_outer, 34.0f);
+    float d_bay_in = sd_chamfer(p - bay_c, bay_inner, 24.0f);
+
+    if (d_bay_out <= 1.5f) {
+        if (d_bay_in > 0.0f) {
+            // Heavy armored Nostromo bulkhead shell around the containment bay
+            float wall_t = clamp(d_bay_in / 36.0f, 0.0f, 1.0f);
+            float2 rel = (p - bay_c) / bay_outer;
+            float lit = clamp(0.68f - rel.x * 0.18f - rel.y * 0.24f, 0.10f, 0.94f);
+            // Machined structural hull ribs + warning bevel
+            if (wall_t < 0.14f || wall_t > 0.86f) lit = 0.95f;
+            else if (wall_t > 0.38f && wall_t < 0.62f) lit *= 0.42f;
+            // Hazard diagonal chevrons along top/bottom containment clamps when engaged
+            if (abs(p.x - bay_c.x) < 130.0f && abs(abs(p.y - bay_c.y) - 134.0f) < 9.0f) {
+                float chev = fract((p.x + p.y) * 0.08f);
+                if (chev > 0.5f) {
+                    if (0.85f > bayer) col = mix(col, (sterile > 0.5f) ? ink_g : ((clamp_u > 0.2f) ? ink_a : ink_m), scene_fade);
+                }
+            } else if (lit > bayer) {
+                col = mix(col, ink_p, scene_fade);
             }
-        }
-    }
+            // Corner bolt recesses
+            float2 bp = abs(p - bay_c) - float2(178.0f, 108.0f);
+            if (length(bp) < 4.0f) col = mix(col, float3(0.03f), scene_fade);
+        } else {
+            // INSIDE THE CONTAINMENT BAY!
+            float2 q = p - bay_c;
+            // Subtle curved CRT containment glass grid lines
+            if (abs(fract(q.x / 28.0f) - 0.5f) > 0.475f || abs(fract(q.y / 28.0f) - 0.5f) > 0.475f) {
+                if (0.28f > bayer) col = mix(col, ink_m, 0.35f * scene_fade);
+            }
 
-    // Horizontal bus conduits linking monolith -> sector grid -> shield dial
-    for (int k = 0; k < 3; k++) {
-        float cy = 222.0f + float(k) * 50.0f;
-        if (abs(p.y - cy) < 0.9f && ((p.x > 234.0f && p.x < 284.0f) || (p.x > 668.0f && p.x < 716.0f))) {
-            float pulse = fract(p.x * 0.018f - t * 1.4f);
-            float3 bc = (locked > 0.6f) ? ink_g : ((active > 0.2f && pulse > 0.72f) ? ink_r : ink_s);
-            col = mix(col, bc, (0.35f + 0.55f * active) * scene_fade);
-        }
-    }
+            // Twin plasma sterilization emitters descending from top & bottom!
+            float beam_y = mix(116.0f, 2.0f, burn_u);
+            float in_incin_zone = smoothstep(beam_y - 10.0f, beam_y + 10.0f, abs(q.y));
 
-    // ── 2. Center: Halftone Storage Sector Matrix (8 cols x 5 rows, x: 288..664, y: 158..386) ──
-    const float grid_x0 = 288.0f;
-    const float grid_y0 = 158.0f;
-    const float cell_w = 47.0f;
-    const float cell_h = 45.6f;
-    const float beam_x = mix(276.0f, 678.0f, sweep_u);
+            // Organic alien parasite / rogue-threat cluster (vaporized from outside-in as plasma walls converge!)
+            float anom_d = anomaly_field(q, t);
+            float shrink_r = 1.0f - burn_u * 0.92f;
+            float alive_mask = (1.0f - smoothstep(0.68f, 0.96f, burn_u)) * (1.0f - in_incin_zone * burn_on * 0.92f);
+            if (anom_d < 8.0f * shrink_r && alive_mask > 0.02f) {
+                // Organic rib-shaded core in halftone crimson + white spec highlights
+                float core_shade = clamp((-anom_d) / 36.0f, 0.0f, 1.0f);
+                float veins = 0.5f + 0.5f * sin(q.x * 0.22f + sin(q.y * 0.19f + t * 2.5f) * 2.2f);
+                float tone = clamp((0.28f + 0.72f * core_shade) * (0.65f + 0.35f * veins), 0.0f, 1.0f);
+                if (tone * alive_mask > bayer) {
+                    // Hot white edge where plasma meets the threat mass!
+                    float edge_hot = smoothstep(-6.0f, 4.0f, anom_d) * burn_on;
+                    float3 ac = mix(ink_r, ink_p, edge_hot * 0.85f);
+                    col = mix(col, ac, scene_fade);
+                }
+            }
 
-    // Subtle outer chassis frame around sector matrix
-    float d_frame = abs(sd_rbox(p - float2(476.0f, 272.0f), float2(196.0f, 122.0f), 10.0f));
-    if (d_frame < 1.2f) {
-        if (0.52f > bayer) col = mix(col, ink_s, 0.7f * scene_fade);
-    }
-
-    if (p.x >= grid_x0 && p.x < grid_x0 + 8.0f * cell_w && p.y >= grid_y0 && p.y < grid_y0 + 5.0f * cell_h) {
-        int col_i = int((p.x - grid_x0) / cell_w);
-        int row_i = int((p.y - grid_y0) / cell_h);
-        float2 local = float2(p.x - (grid_x0 + float(col_i) * cell_w) - cell_w * 0.5f,
-                              p.y - (grid_y0 + float(row_i) * cell_h) - cell_h * 0.5f);
-        uint bid = uint(row_i * 8 + col_i);
-        float h = bm_u01(bm_hash32(bid * 747796405u + 2891336453u));
-        // Deterministic ~45% of sectors are bloated cache / tracker / junk blocks (crimson before sweep!)
-        bool is_junk = (h > 0.52f);
-        float block_cx = grid_x0 + (float(col_i) + 0.5f) * cell_w;
-        float swept = smoothstep(block_cx - 14.0f, block_cx + 18.0f, beam_x) * step(0.01f, active + locked);
-
-        float d_blk = sd_rbox(local, float2(18.0f, 17.0f), 4.0f);
-        if (d_blk <= 0.8f) {
-            if (is_junk) {
-                if (swept < 0.92f) {
-                    // Dissolving crimson junk block: stipple thins out as the beam crosses it!
-                    float dissolve = (1.0f - swept);
-                    float diag = (fract((local.x + local.y) * 0.16f) > 0.45f) ? 0.86f : 0.44f;
-                    float edge_hi = (d_blk > -2.0f) ? 0.95f : diag;
-                    if (edge_hi * dissolve > bayer) {
-                        col = mix(col, ink_r, scene_fade);
+            // Converging horizontal plasma-sterilization sheets (top + bottom closing inward!)
+            if (burn_on > 0.01f && burn_u > 0.01f && burn_u < 0.99f) {
+                float dy = abs(abs(q.y) - beam_y);
+                if (dy < 2.2f) {
+                    col = mix(col, ink_p, burn_on * scene_fade);
+                } else if (dy < 18.0f) {
+                    float halo = exp(-dy * 0.22f) * burn_on;
+                    if (halo > bayer * 0.8f) {
+                        col = mix(col, ink_r, 0.90f * scene_fade);
                     }
-                } else {
-                    // Reclaimed clean empty sector: subtle crisp dashed outline
-                    if (d_blk > -1.3f && (0.28f > bayer)) {
-                        col = mix(col, ink_g, 0.55f * scene_fade);
+                }
+                // Incineration ember sparks & vaporized halftone ash swirling outward along the plasma front
+                for (int ei = 0; ei < 84; ei++) {
+                    uint hi = bm_hash32(uint(ei) * 2654435761u + 41u);
+                    float r0 = bm_u01(hi);
+                    float r1 = bm_u01(bm_hash32(hi + 29u));
+                    float r2 = bm_u01(bm_hash32(hi + 83u));
+                    float side = (r0 > 0.5f) ? 1.0f : -1.0f;
+                    float age = fract(r1 + t * (1.2f + 1.4f * r2));
+                    float ex = (r0 * 2.0f - 1.0f) * 162.0f + sin(age * 6.0f + r2 * 6.28f) * 18.0f;
+                    float ey = side * (beam_y + age * 42.0f * (0.4f + r2));
+                    if (abs(ey) > 112.0f || abs(ex) > 180.0f) continue;
+                    float len = (4.0f + 13.0f * r2) * (1.0f - age * 0.6f);
+                    float ed = sd_seg(q, float2(ex - len * 0.6f, ey - side * len * 0.4f), float2(ex, ey));
+                    if (ed < 1.3f) {
+                        float ea = (1.0f - age) * burn_on * scene_fade;
+                        col = mix(col, (r2 > 0.38f) ? ink_r : ink_p, ea);
                     }
                 }
-            } else {
-                // Healthy user/system sector: crisp monochrome halftone slab
-                float tone = (d_blk > -1.8f) ? 0.78f : (0.22f + 0.18f * (1.0f - (local.y + 17.0f) / 34.0f));
-                if (tone > bayer) {
-                    col = mix(col, ink_w, (0.62f + 0.25f * swept) * scene_fade);
+            }
+
+            // Sterile emerald verification reticle & halftone shield once incineration finishes!
+            if (sterile > 0.02f) {
+                float sr = length(q);
+                if (abs(sr - 48.0f) < 1.6f && (0.85f > bayer)) {
+                    col = mix(col, ink_g, sterile * scene_fade);
+                }
+                // Clean checkmark inside the sterile chamber
+                float ck1 = sd_seg(q, float2(-18.0f, 2.0f), float2(-5.0f, 16.0f));
+                float ck2 = sd_seg(q, float2(-5.0f, 16.0f), float2(22.0f, -14.0f));
+                if (min(ck1, ck2) < 3.4f) {
+                    col = mix(col, ink_g, sterile * scene_fade);
                 }
             }
         }
     }
 
-    // ── 3. Vertical Crimson Optical Sweep Bar + Vaporized Halftone Micro-Shards ──
-    if (active > 0.01f && sweep_u > 0.005f && sweep_u < 0.995f && p.y >= 146.0f && p.y <= 398.0f) {
-        float dx = abs(p.x - beam_x);
-        // Core crisp laser line + soft dithered glow halo
-        if (dx < 1.6f) {
-            col = mix(col, ink_w, active * scene_fade);
-        } else if (dx < 14.0f) {
-            float glow = exp(-dx * 0.28f) * active;
-            if (glow > bayer * 0.85f) {
-                col = mix(col, ink_r, 0.85f * scene_fade);
-            }
-        }
-        // Vaporized halftone debris streaks flying rightward off the sweep front
-        for (int i = 0; i < 64; i++) {
-            uint hi = bm_hash32(uint(i) * 1664525u + 1013904223u);
-            float r0 = bm_u01(hi);
-            float r1 = bm_u01(bm_hash32(hi + 19u));
-            float r2 = bm_u01(bm_hash32(hi + 71u));
-            float age = fract(r0 + t * (1.4f + 1.2f * r1));
-            float sx = beam_x + 4.0f + age * (46.0f + 74.0f * r2);
-            if (sx > 680.0f) continue;
-            float sy = 164.0f + r1 * 216.0f + (r2 - 0.5f) * 18.0f * age;
-            float len = (5.0f + 14.0f * r2) * (1.0f - age * 0.65f);
-            float d = sd_seg(p, float2(sx - len, sy), float2(sx, sy));
-            if (d < 1.35f) {
-                float a_p = (1.0f - age) * active * scene_fade;
-                col = mix(col, (r2 > 0.42f) ? ink_r : ink_w, a_p);
+    // ── 4. Right Panel: Nostromo Telemetry Column Bars (x: 782..888, y: 158..396) ──
+    for (int bar = 0; bar < 12; bar++) {
+        float by = 166.0f + float(bar) * 19.5f;
+        if (p.x >= 784.0f && p.x <= 886.0f && abs(p.y - by) < 5.5f) {
+            float bh = bm_u01(bm_hash32(uint(bar) * 7919u + 13u));
+            // Before burn: erratic high crimson load bars; after burn: calm low sterile emerald baseline!
+            float target_w = mix(34.0f + 64.0f * bh * (0.8f + 0.2f * sin(t * 5.0f + float(bar))), 18.0f + 22.0f * bh, clamp(burn_u * 1.15f, 0.0f, 1.0f));
+            float rel_x = p.x - 784.0f;
+            if (rel_x <= target_w) {
+                float3 bc = (sterile > 0.5f) ? ink_g : ((burn_on > 0.1f && bh > 0.45f) ? ink_r : ink_p);
+                if (0.80f > bayer) col = mix(col, bc, scene_fade);
+            } else if (0.14f > bayer) {
+                col = mix(col, ink_m, 0.45f * scene_fade);
             }
         }
     }
 
-    // ── 4. Right: Halftone Concentric Storage & Shield Seal Gauge (center: 806, 272) ──
-    const float2 dial_c = float2(806.0f, 272.0f);
-    float2 dp = p - dial_c;
-    float dr = length(dp);
-    float ang = atan2(dp.y, dp.x); // [-pi, pi]
-    float norm_ang = fract((ang + 1.5707963f) / 6.2831853f); // 0 at 12 o'clock, clockwise
-
-    // Outer architectural dial ring (r: 68..86)
-    if (dr >= 68.0f && dr <= 86.0f) {
-        float fill_frac = clamp(0.18f + sweep_u * 0.82f, 0.0f, 1.0f);
-        bool filled = (norm_ang <= fill_frac);
-        // Radial tick notches every 15 degrees
-        float tick = abs(fract(norm_ang * 24.0f) - 0.5f);
-        float tone = filled ? 0.88f : 0.16f;
-        if (tick > 0.42f) tone *= 0.25f;
-        if (tone > bayer) {
-            float3 rc = (locked > 0.5f) ? ink_g : (filled ? ink_w : ink_s);
-            col = mix(col, rc, scene_fade);
-        }
-    }
-    // Inner halftone brushed shield silhouette inside dial (r < 48)
-    if (dr < 54.0f) {
-        // Shield SDF: flat/arched top, tapered bottom point
-        float2 sp = dp;
-        float w_at_y = mix(29.0f, 4.0f, clamp((sp.y + 4.0f) / 40.0f, 0.0f, 1.0f));
-        float d_sh = max(abs(sp.x) - w_at_y, max(-sp.y - 30.0f, sp.y - 34.0f));
-        if (d_sh <= 1.5f) {
-            float sh_lit = clamp(0.72f - sp.x * 0.008f - sp.y * 0.008f, 0.18f, 0.96f);
-            if (d_sh > -2.4f) sh_lit = 0.96f;
-            // Crisp checkmark carved cleanly inside shield once swept/locked
-            float ck1 = sd_seg(sp, float2(-11.0f, 2.0f), float2(-3.0f, 10.0f));
-            float ck2 = sd_seg(sp, float2(-3.0f, 10.0f), float2(13.0f, -8.0f));
-            bool in_check = (min(ck1, ck2) < 2.8f) && (locked > 0.15f);
-            if (in_check) {
-                col = mix(col, ink_g, locked * scene_fade);
-            } else if (sh_lit > bayer) {
-                col = mix(col, (d_sh > -2.4f) ? ink_w : ink_s, scene_fade);
-            }
-        }
-    }
-
-    // Subtle pointer tick marks above the 3 columns
-    if (p.y >= 114.0f && p.y <= 140.0f) {
-        if (abs(p.x - 148.0f) < 1.1f) col = mix(col, ink_s, scene_fade);
-        if (abs(p.x - 476.0f) < 1.1f) col = mix(col, (active > 0.15f) ? ink_r : ((locked > 0.5f) ? ink_g : ink_s), scene_fade);
-        if (abs(p.x - 806.0f) < 1.1f) col = mix(col, (locked > 0.5f) ? ink_g : ink_s, scene_fade);
-    }
+    // Apply CRT scanlines and vignette
+    col *= scanline * vig;
 
     uint idx = gy * u.stride + gx;
     img[idx] = uchar4(
@@ -287,10 +332,7 @@ priv fn clock() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(120.0) }
 
 @derive(Copy)
 pub struct PromoRig {
-    pub sweep_id: bloodshot.gpu.ShaderId
-    pub left_w: f32
-    pub mid_w: f32
-    pub right_w: f32
+    pub nostromo_id: bloodshot.gpu.ShaderId
     pub title_w: f32
     pub sub_w: f32
 }
@@ -302,53 +344,73 @@ impl bloodshot.Painter for PromoRig {
         let g = clock()
 
         // 7.0s = 14 beats @ 120 BPM:
-        // Beat 0..2 (0.0..1.0s): Indexed storage matrix + crimson junk blocks highlighted
-        // Beat 2..9 (1.0..4.5s): Optical crimson sweep bar clears every junk sector into halftone dust
-        // Beat 9..10 (4.5..5.0s): Shield dial locks emerald (`verified`)
-        // Beat 10..14 (5.0..7.0s): Clean dim into BigMac closing lockup
-        let sweep_u = bloodshot.ramp(t, g.beat_ns(2), bloodshot.ms(3400))
-        let active = bloodshot.ramp(t, g.beat_ns(2), bloodshot.ms(180))
-            * (1.0 - bloodshot.ramp(t, g.beat_ns(9) - bloodshot.ms(120), bloodshot.ms(260)))
-        let locked = bloodshot.ramp(t, g.beat_ns(9) - bloodshot.ms(100), bloodshot.ms(320))
-        let scene_fade = 1.0 - 0.88 * bloodshot.ramp(t, g.beat_ns(10) + bloodshot.ms(120), bloodshot.ms(560))
-        let outro = bloodshot.ramp(t, g.beat_ns(10) + bloodshot.ms(320), bloodshot.ms(520))
+        // Beat 0..2 (0.0..1.0s): Motion tracker detects anomaly cluster in containment bay
+        // Beat 2..4 (1.0..2.0s): Containment clamps engage (`CONTAINMENT: LOCKED`)
+        // Beat 4..9 (2.0..4.5s): Plasma sterilization sweeps inward incinerating the threat cluster
+        // Beat 9..10.5 (4.5..5.25s): Chamber verified sterile (`CHAMBER: STERILE`)
+        // Beat 10.5..14 (5.25..7.0s): Clean dim into BigMac closing lockup
+        let clamp_u = bloodshot.ramp(t, g.beat_ns(2), bloodshot.ms(320))
+        let burn_u = bloodshot.ramp(t, g.beat_ns(4), bloodshot.ms(2500))
+        let burn_on = bloodshot.ramp(t, g.beat_ns(4), bloodshot.ms(140))
+            * (1.0 - bloodshot.ramp(t, g.beat_ns(9) - bloodshot.ms(120), bloodshot.ms(240)))
+        let sterile = bloodshot.ramp(t, g.beat_ns(9) - bloodshot.ms(80), bloodshot.ms(320))
+        let scene_fade = 1.0 - 0.88 * bloodshot.ramp(t, g.beat_ns(10) + bloodshot.ms(200), bloodshot.ms(520))
+        let outro = bloodshot.ramp(t, g.beat_ns(10) + bloodshot.ms(360), bloodshot.ms(480))
 
         let root_st = v.style(ui.Style { bg: .Some(BG) })
         v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
             let params = bloodshot.gpu.CustomParams.zero()
-                .set(0, sweep_u)
-                .set(1, active)
-                .set(2, locked)
-                .set(3, scene_fade)
-            stage.shader(stage.canvas, r.sweep_id.stamp(params), t_s, 1.0)
+                .set(0, clamp_u)
+                .set(1, burn_u)
+                .set(2, burn_on)
+                .set(3, sterile)
+                .set(4, scene_fade)
+            stage.shader(stage.canvas, r.nostromo_id.stamp(params), t_s, 1.0)
 
-            // Layer 1: Original BigMac monospace telemetry labels
-            let lbl_alpha = bloodshot.ramp(t, 0, bloodshot.ms(180)) * (1.0 - bloodshot.ramp(t, g.beat_ns(10), bloodshot.ms(300)))
-            if lbl_alpha > 0.005 {
-                stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: lbl_alpha })
+            // Layer 1: Nostromo MU-TH-UR 6000 monospace telemetry HUD
+            let hud_a = bloodshot.ramp(t, 0, bloodshot.ms(180)) * (1.0 - bloodshot.ramp(t, g.beat_ns(10) + bloodshot.ms(80), bloodshot.ms(280)))
+            if hud_a > 0.005 {
+                stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: hud_a })
 
-                // Left column: local mac
-                bloodshot.draw_text(mut v, mut stage, "l_lbl", "mac: local", bloodshot.TextSpec {
-                    x: 148.0 - r.left_w * 0.5, y: 80.0, size_pt: 18.0, face: ui.FACE_MONO, ink: PAPER
+                bloodshot.draw_text(mut v, mut stage, "hdr_l", "UNIT // BIGMAC-07", bloodshot.TextSpec {
+                    x: 140.0, y: 84.0, size_pt: 15.0, face: ui.FACE_MONO, ink: PHOSPHOR
+                })
+                bloodshot.draw_text(mut v, mut stage, "hdr_l2", "LOCAL CONTAINMENT NODE", bloodshot.TextSpec {
+                    x: 140.0, y: 108.0, size_pt: 11.0, face: ui.FACE_MONO, ink: MUTED
                 })
 
-                // Center column: sector sweep state
-                let mid_text = if locked > 0.5 { "sectors: clear" } else if active > 0.15 { "purge: sweeping" } else { "caches: indexed" }
-                let mid_ink = if locked > 0.5 { GREEN } else if active > 0.15 { CRIMSON } else { PAPER }
-                bloodshot.draw_text(mut v, mut stage, "m_lbl", mid_text, bloodshot.TextSpec {
-                    x: 476.0 - r.mid_w * 0.5, y: 80.0, size_pt: 18.0, face: ui.FACE_MONO, ink: mid_ink
+                let state_txt = if sterile > 0.5 {
+                    "STATUS: CHAMBER STERILE"
+                } else if burn_on > 0.15 {
+                    "STATUS: PURGE INCINERATING"
+                } else if clamp_u > 0.25 {
+                    "STATUS: CONTAINMENT LOCKED"
+                } else {
+                    "STATUS: ANOMALY DETECTED"
+                }
+                let state_ink = if sterile > 0.5 {
+                    EMERALD
+                } else if burn_on > 0.15 {
+                    CRIMSON
+                } else if clamp_u > 0.25 {
+                    AMBER
+                } else {
+                    CRIMSON
+                }
+                bloodshot.draw_text(mut v, mut stage, "hdr_c", state_txt, bloodshot.TextSpec {
+                    x: 374.0, y: 84.0, size_pt: 17.0, face: ui.FACE_MONO, ink: state_ink
                 })
 
-                // Right column: shield status
-                let r_text = if locked > 0.5 { "shield: sealed" } else { "shield: armed" }
-                let r_ink = if locked > 0.5 { GREEN } else { MUTED }
-                bloodshot.draw_text(mut v, mut stage, "r_lbl", r_text, bloodshot.TextSpec {
-                    x: 806.0 - r.right_w * 0.5, y: 80.0, size_pt: 18.0, face: ui.FACE_MONO, ink: r_ink
+                bloodshot.draw_text(mut v, mut stage, "rad_lbl", "TRACKER // 0M-12M", bloodshot.TextSpec {
+                    x: 78.0, y: 428.0, size_pt: 11.0, face: ui.FACE_MONO, ink: MUTED
+                })
+                bloodshot.draw_text(mut v, mut stage, "bay_lbl", "BAY-04 // CACHES · TRACKERS · ROGUE BINARIES", bloodshot.TextSpec {
+                    x: 332.0, y: 448.0, size_pt: 11.5, face: ui.FACE_MONO, ink: MUTED
+                })
+                bloodshot.draw_text(mut v, mut stage, "tel_lbl", "LOAD", bloodshot.TextSpec {
+                    x: 784.0, y: 136.0, size_pt: 11.5, face: ui.FACE_MONO, ink: PHOSPHOR
                 })
 
-                bloodshot.draw_text(mut v, mut stage, "foot", "BIGMAC // CLEANUP · NETWORK · SECURITY · LOCAL ON MACOS", bloodshot.TextSpec {
-                    x: 64.0, y: 476.0, size_pt: 12.0, face: ui.FACE_MONO, ink: MUTED
-                })
                 stage.layer_end(v)
             }
 
@@ -357,13 +419,13 @@ impl bloodshot.Painter for PromoRig {
                 let rise = (1.0 - outro) * 14.0
                 stage.layer_begin(v, bloodshot.gpu.LayerTransform { ty: rise, opacity: outro })
                 bloodshot.draw_text(mut v, mut stage, "brand", "BigMac", bloodshot.TextSpec {
-                    x: 480.0 - r.title_w * 0.5, y: 212.0, size_pt: 54.0, face: ui.FACE_SEMIBOLD, ink: PAPER
+                    x: 480.0 - r.title_w * 0.5, y: 210.0, size_pt: 54.0, face: ui.FACE_SEMIBOLD, ink: PHOSPHOR
                 })
                 bloodshot.draw_text(mut v, mut stage, "sub", "Clean. Inspect. Defend. Locally on macOS.", bloodshot.TextSpec {
-                    x: 480.0 - r.sub_w * 0.5, y: 286.0, size_pt: 18.0, face: ui.FACE_MONO, ink: ui.Color.srgb(184u8, 190u8, 200u8, 1.0)
+                    x: 480.0 - r.sub_w * 0.5, y: 284.0, size_pt: 18.0, face: ui.FACE_MONO, ink: ui.Color.srgb(176u8, 188u8, 178u8, 1.0)
                 })
-                bloodshot.draw_text(mut v, mut stage, "ok", "sectors: clear · shield: sealed", bloodshot.TextSpec {
-                    x: 480.0 - 134.0, y: 330.0, size_pt: 14.0, face: ui.FACE_MONO, ink: GREEN
+                bloodshot.draw_text(mut v, mut stage, "ok", "BIGMAC-07 // SYSTEM STERILE", bloodshot.TextSpec {
+                    x: 480.0 - 118.0, y: 328.0, size_pt: 14.0, face: ui.FACE_MONO, ink: EMERALD
                 })
                 stage.layer_end(v)
             }
@@ -375,31 +437,32 @@ priv fn build_scene(wav_path: Option<str>) -> bloodshot.Scene<PromoRig> needs { 
     let g = clock()
     let dur = g.beat_ns(14)
     let seq = bloodshot.Seq.new()
-    let _ = seq.beat("Indexed")
+    let _ = seq.beat("Detected")
     seq.seek(g.beat_ns(2))
-    let _ = seq.beat("Sweep")
+    let _ = seq.beat("Locked")
+    seq.seek(g.beat_ns(4))
+    let _ = seq.beat("Incinerate")
     seq.seek(g.beat_ns(9))
-    let _ = seq.beat("Sealed")
-    seq.seek(g.beat_ns(10))
-    let _ = seq.beat("Outro")
+    let _ = seq.beat("Sterile")
     seq.seek(dur)
 
     let shaders = bloodshot.gpu.ShaderTable {}
-    let sweep_id = shaders.add(bloodshot.gpu.CustomShaderSpec {
-        id: 0u32, name: "bigmac_sweep", entry: "sweep_pass", msl: SWEEP_MSL
+    let nostromo_id = shaders.add(bloodshot.gpu.CustomShaderSpec {
+        id: 0u32, name: "bigmac_nostromo", entry: "nostromo_pass", msl: NOSTROMO_MSL
     })?
 
     let clips: Vec<bloodshot.AudioClip> = match wav_path {
         .Some(wav) => {
             let track = audio.sfx.Track.new(dur, 48000u32)
-            track.add_harmonic_tick(g.beat_s(1), 240.0, -0.35, -20.0)
-            track.add_anticipation_riser(g.beat_s(2), 0.32, -18.0)
-            track.add_cinema_impact(g.beat_s(2), 0.85, -10.0)
-            track.add_harmonic_tick(g.beat_s(4), 360.0, -0.1, -18.0)
-            track.add_harmonic_tick(g.beat_s(6), 440.0, 0.1, -18.0)
-            track.add_harmonic_tick(g.beat_s(8), 520.0, 0.25, -17.0)
-            track.add_anticipation_riser(g.beat_s(9), 0.28, -17.0)
-            track.add_harmonic_tick(g.beat_s(9), 660.0, 0.35, -11.0)
+            // Classic motion-tracker sonar pings escalating into containment lock & incineration!
+            track.add_harmonic_tick(g.beat_s(1), 880.0, -0.45, -18.0)
+            track.add_harmonic_tick(g.beat_s(2), 920.0, -0.40, -15.0)
+            track.add_anticipation_riser(g.beat_s(2), 0.25, -19.0)
+            track.add_cinema_impact(g.beat_s(2), 0.65, -12.0)
+            track.add_anticipation_riser(g.beat_s(4), 0.48, -14.0)
+            track.add_cinema_impact(g.beat_s(4), 1.0, -8.0)
+            track.add_harmonic_tick(g.beat_s(6), 310.0, 0.0, -18.0)
+            track.add_harmonic_tick(g.beat_s(9), 660.0, 0.25, -12.0)
             bloodshot.write_wav_i16(wav, track.master_clean(-21.0, -2.2))?
             [bloodshot.AudioClip.single(wav)]
         }
@@ -407,16 +470,13 @@ priv fn build_scene(wav_path: Option<str>) -> bloodshot.Scene<PromoRig> needs { 
     }
 
     bloodshot.Scene<PromoRig> {
-        title: "BigMac Sector Sweep Promo"
+        title: "BigMac Nostromo Purge"
         duration_ns: dur
         tl: seq.compile_timeline()?
         spec: bloodshot.CanvasSpec { shutter_samples: bloodshot.SubSamples(1u8), ..bloodshot.CanvasSpec.hd1080p60() }
         shaders
         rig: PromoRig {
-            sweep_id
-            left_w: bloodshot.exact_advance("mac: local", 18.0, ui.FACE_MONO)
-            mid_w: bloodshot.exact_advance("purge: sweeping", 18.0, ui.FACE_MONO)
-            right_w: bloodshot.exact_advance("shield: sealed", 18.0, ui.FACE_MONO)
+            nostromo_id
             title_w: bloodshot.exact_advance("BigMac", 54.0, ui.FACE_SEMIBOLD)
             sub_w: bloodshot.exact_advance("Clean. Inspect. Defend. Locally on macOS.", 18.0, ui.FACE_MONO)
         }
@@ -437,12 +497,12 @@ pub fn run(args: Vec<str>) -> u8 needs {
             return bloodshot.run_scene_cli(build_scene(.None)?, opts)
         }
         let tmp_dir = std.sys.temp_dir()
-        let (pid, nonce) = std.sys.Fs.temp_seed("bigmac-promo")
-        let wav = std.path.join_in(std.path.host_flavor(), tmp_dir, "bloodshot-bigmac-promo-${pid}-${nonce}.wav")
+        let (pid, nonce) = std.sys.Fs.temp_seed("bigmac-nostromo")
+        let wav = std.path.join_in(std.path.host_flavor(), tmp_dir, "bloodshot-bigmac-nostromo-${pid}-${nonce}.wav")
         defer { std.sys.Fs.remove(wav) ?? () }
         bloodshot.run_scene_cli(build_scene(.Some(wav.clone()))?, opts)
     } catch {
-        e => { std.sys.Stdio.eprintln("BigMac Promo: ${e.detail}"); 1u8 }
+        e => { std.sys.Stdio.eprintln("BigMac Nostromo: ${e.detail}"); 1u8 }
     }
 }
 

@@ -3,8 +3,9 @@ import SwiftUI
 struct AppsView: View {
     @Environment(AppsModel.self) private var model
     @Environment(JevSettings.self) private var jev
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pending: AppInfo?
-    @State private var includeLeftovers = false  // containers/app support can hold real user data
+    @State private var includeSupportFiles = false
     @State private var showAll = false
     @State private var query = ""
     @State private var sort = "Largest"
@@ -16,95 +17,64 @@ struct AppsView: View {
         PaneView(title: "Applications", status: model.status, busy: model.scanning,
                  progress: Double(model.completedApps) / Double(max(1, model.totalApps)), cancel: model.cancelScan) {
             if let client = jev.client {
-            Button { Task { await model.askJev(client) } } label: { ActionLabel("Ask Jev", symbol: "brain") }
-                .buttonStyle(.ghost).disabled(jev.client == nil || model.apps.isEmpty || model.busy)
-                .help("Ask Jev which apps look like drivers or security tools other things depend on")
+                Button { Task { await model.askJev(client) } } label: { ActionLabel("Ask Jev", symbol: "brain") }
+                    .buttonStyle(.ghost).disabled(jev.client == nil || model.apps.isEmpty || model.busy)
+                    .help("Ask Jev which apps look like drivers or security tools other things depend on")
             }
-            Button { Task { await model.scan() } } label: { ActionLabel("Scan", key: "⌘R") }
-                .buttonStyle(.primary).keyboardShortcut("r").disabled(model.busy)
+            if !model.scanning {
+                Button { Task { await model.scan() } } label: { ActionLabel("Scan", key: "⌘R") }
+                    .buttonStyle(.primary).keyboardShortcut("r").disabled(model.busy)
+            }
         } content: {
             CardColumn {
                 if model.apps.isEmpty && !model.scanning {
                     EmptyState(symbol: "square.grid.2x2", title: "No apps scanned",
-                               message: "Lists apps in /Applications and ~/Applications with Spotlight last-used dates and leftover support files.") {
+                               message: "Lists apps in /Applications and ~/Applications with Spotlight last-used dates and support files.") {
                         Button { Task { await model.scan() } } label: { ActionLabel("Scan", key: "⌘R") }.buttonStyle(.primary)
                     }
                 } else {
                     let unused = model.apps.filter { $0.isUnused(days: model.unusedDays) }
-                    Card("Summary") {
+                    let totalAppBytes = model.apps.reduce(Int64(0)) { $0 + $1.size }
+                    let totalSupportBytes = model.apps.reduce(Int64(0)) { $0 + $1.leftoverSize }
+                    Card(nil) {
                         HStack(spacing: 28) {
                             BigStat("Apps", "\(model.apps.count)", Theme.text)
-                            BigStat("Unused \(model.unusedDays)+ days", "\(unused.count)", unused.isEmpty ? Theme.tertiary : Theme.orange)
-                            BigStat("Unused size", unused.reduce(0) { $0 + $1.size + $1.leftoverSize }.bytes, Palette.free)
-                            BigStat("Total size", model.apps.reduce(0) { $0 + $1.size }.bytes, Palette.ssd)
+                            BigStat("Unused \(model.unusedDays)+ days", "\(unused.count)",
+                                    unused.isEmpty ? Theme.secondary : Theme.text,
+                                    dot: unused.isEmpty ? nil : Theme.orange)
+                            BigStat("App size", totalAppBytes.bytes, Theme.text)
+                            BigStat("Support data", totalSupportBytes.bytes, Theme.secondary)
                             Spacer(minLength: 0)
                         }
                     }
-                    VStack(spacing: 10) {
+                    HStack(spacing: 10) {
                         SearchField(text: $query, prompt: "Search apps or bundle IDs…")
-                        HStack {
-                            FilterChip(title: "Unused", isOn: $model.onlyUnused)
-                            Picker("Unused for", selection: $model.unusedDays) {
-                                ForEach([30, 90, 180, 365], id: \.self) { Text("\($0)+ days").tag($0) }
-                            }.labelsHidden().fixedSize()
-                            Spacer()
-                            Picker("Sort", selection: $sort) {
-                                ForEach(["Largest", "Least recently used", "Name", "Most leftovers"], id: \.self) { Text($0).tag($0) }
-                            }.fixedSize()
-                        }
+                        OptionToggle(title: "Unused only", isOn: $model.onlyUnused)
+                        Menu {
+                            ForEach([30, 90, 180, 365], id: \.self) { days in
+                                Button { model.unusedDays = days } label: {
+                                    if model.unusedDays == days { Label("\(days)+ days", systemImage: "checkmark") }
+                                    else { Text("\(days)+ days") }
+                                }
+                            }
+                        } label: { ActionLabel("\(model.unusedDays)+ days", symbol: "calendar") }
+                        .buttonStyle(.ghost).fixedSize()
+                        Menu {
+                            ForEach(["Largest", "Least recently used", "Name", "Most support data"], id: \.self) { s in
+                                Button { sort = s } label: {
+                                    if sort == s { Label(s, systemImage: "checkmark") }
+                                    else { Text(s) }
+                                }
+                            }
+                        } label: { ActionLabel(sort, symbol: "arrow.up.arrow.down") }
+                        .buttonStyle(.ghost).fixedSize()
                     }
                     let shown = showAll ? visible : Array(visible.prefix(pageSize))
                     Card(model.onlyUnused ? "Unused" : "Applications", trailing: "\(visible.count)") {
                         CardRows {
-                            if shown.isEmpty { Text("No apps match these filters.").foregroundStyle(Theme.secondary).padding(10) }
+                            if shown.isEmpty { Text("No apps match these filters.").font(Theme.small).foregroundStyle(Theme.secondary).padding(10) }
                             ForEach(shown) { app in
-                                Row {
-                                    Image(nsImage: FileIconCache.icon(for: app.url)).resizable().frame(width: 28, height: 28)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(app.name).fontWeight(.medium)
-                                            if let v = app.version { Text(v).font(Theme.small).foregroundStyle(Theme.tertiary) }
-                                        }
-                                        Text(lastUsed(app)).font(Theme.small)
-                                            .foregroundStyle(app.isUnused(days: model.unusedDays) ? Theme.orange : Theme.secondary)
-                                        if !app.leftovers.isEmpty {
-                                            Button { toggle(app) } label: {
-                                                Label("\(app.leftovers.count) leftover\(app.leftovers.count == 1 ? "" : "s") · \(app.leftoverSize.bytes)",
-                                                      systemImage: expanded.contains(app.url) ? "chevron.down" : "chevron.right")
-                                            }.buttonStyle(.plain).font(Theme.small).foregroundStyle(Theme.secondary)
-                                        }
-                                    }
-                                    Spacer(minLength: 12)
-                                    if app.isApple { Pill(text: "Apple", tint: Theme.tertiary) }
-                                    if let r = model.jevRisk[app.url], r.value >= 0.5 {
-                                        Pill(text: "dependency \(Int(r.value * 100))%", tint: Theme.orange)
-                                    }
-                                    VStack(alignment: .trailing, spacing: 2) {
-                                        Text(app.size.bytes).monospacedDigit()
-                                        if app.leftoverSize > 0 { Text("+\(app.leftoverSize.bytes)").font(Theme.small).foregroundStyle(Theme.secondary) }
-                                    }
-                                    .frame(width: 84, alignment: .trailing)
-                                    HoverActions {
-                                        Button { revealInFinder(app.url) } label: { Image(systemName: "folder") }.help("Reveal in Finder")
-                                    }
-                                    Button { includeLeftovers = false; pending = app } label: { ActionLabel("Uninstall") }
-                                        .buttonStyle(.ghost).disabled(!app.removable || model.busy)
-                                }
-                                .onTapGesture { if !app.leftovers.isEmpty { toggle(app) } }
-                                .contextMenu { Button("Reveal in Finder") { revealInFinder(app.url) } }
-                                if expanded.contains(app.url) {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        ForEach(app.leftovers, id: \.self) { path in
-                                            HStack {
-                                                Text(FS.tildePath(path)).monoSecondary().textSelection(.enabled)
-                                                    .lineLimit(2).truncationMode(.middle)
-                                                Spacer(minLength: 8)
-                                                Button { revealInFinder(path) } label: { Image(systemName: "folder") }
-                                                    .buttonStyle(.borderless).help("Reveal in Finder")
-                                            }
-                                        }
-                                    }.padding(.leading, 48).padding(.trailing, 10).padding(.vertical, 8)
-                                }
+                                appRow(app)
                             }
                             if visible.count > shown.count {
                                 ShowMore(hidden: visible.count - shown.count) { showAll = true }.padding(.horizontal, 10)
@@ -122,9 +92,10 @@ struct AppsView: View {
                 }
                 if let r = model.jevRisk[app.url], r.value >= 0.5 {
                     Callout(symbol: "exclamationmark.triangle",
-                            text: "Jev thinks this may be a driver or dependency (\(Int(r.value * 100))%). Check before removing.")
+                            text: "Jev flagged this app as a possible driver or dependency. Check before removing.")
                 }
-                Toggle("Also remove \(app.leftovers.count) support files (\(app.leftoverSize.bytes))", isOn: $includeLeftovers)
+                Toggle("Also move \(app.leftovers.count) support file\(app.leftovers.count == 1 ? "" : "s") (\(app.leftoverSize.bytes)) to Trash",
+                       isOn: $includeSupportFiles)
                     .toggleStyle(.checkbox).disabled(app.leftovers.isEmpty)
                 if !app.leftovers.isEmpty {
                     ScrollView {
@@ -133,16 +104,16 @@ struct AppsView: View {
                         }
                     }.frame(maxHeight: 180)
                 }
-                Text("Everything goes to the Trash and can be restored.").font(Theme.small).foregroundStyle(Theme.secondary)
+                Text("Everything moves to the Trash and can be restored.").font(Theme.small).foregroundStyle(Theme.secondary)
                 HStack {
                     Spacer()
                     Button("Cancel") { pending = nil }.keyboardShortcut(.cancelAction)
                     Button {
                         let target = app
-                        let removeLeftovers = includeLeftovers
+                        let removeSupport = includeSupportFiles
                         pending = nil
-                        Task { await model.uninstall(target, includeLeftovers: removeLeftovers) }
-                    } label: { ActionLabel("Move to Trash (\((app.size + (includeLeftovers ? app.leftoverSize : 0)).bytes))") }
+                        Task { await model.uninstall(target, includeLeftovers: removeSupport) }
+                    } label: { ActionLabel("Move to Trash (\((app.size + (includeSupportFiles ? app.leftoverSize : 0)).bytes))") }
                     .buttonStyle(.danger).keyboardShortcut(.defaultAction)
                 }
             }
@@ -151,8 +122,93 @@ struct AppsView: View {
         }
     }
 
+    private func appRow(_ app: AppInfo) -> some View {
+        let open = expanded.contains(app.url)
+        return VStack(alignment: .leading, spacing: 0) {
+            Row(selected: open) {
+                Button {
+                    if !app.leftovers.isEmpty { toggle(app) }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(nsImage: FileIconCache.icon(for: app.url)).resizable().frame(width: 26, height: 26)
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 6) {
+                                Text(app.name).fontWeight(.medium)
+                                if let v = app.version { Text(v).font(Theme.label).foregroundStyle(Theme.tertiary) }
+                            }
+                            HStack(spacing: 8) {
+                                Text(lastUsed(app)).font(Theme.small)
+                                    .foregroundStyle(app.isUnused(days: model.unusedDays) ? Theme.orange : Theme.secondary)
+                                if !app.leftovers.isEmpty {
+                                    Text("· \(app.leftovers.count) support file\(app.leftovers.count == 1 ? "" : "s") (\(app.leftoverSize.bytes))")
+                                        .font(Theme.small).foregroundStyle(Theme.tertiary)
+                                }
+                            }
+                        }
+                        Spacer(minLength: 10)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if app.isApple { Pill(text: "Apple", tint: Theme.tertiary, dot: false) }
+                if let r = model.jevRisk[app.url], r.value >= 0.5 {
+                    Pill(text: "Possible dependency", tint: Theme.orange)
+                        .help("Jev risk score: \(Int(r.value * 100))%")
+                }
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(app.size.bytes).monospacedDigit()
+                    if app.leftoverSize > 0 { Text("+\(app.leftoverSize.bytes)").font(Theme.label).foregroundStyle(Theme.tertiary) }
+                }
+                .frame(width: 82, alignment: .trailing)
+
+                HoverActions {
+                    Button { revealInFinder(app.url) } label: {
+                        Image(systemName: "folder").frame(width: 24, height: 24)
+                    }
+                    .help("Reveal in Finder")
+                    .accessibilityLabel("Reveal \(app.name) in Finder")
+                    if app.removable {
+                        Button { includeSupportFiles = false; pending = app } label: {
+                            Image(systemName: "trash").frame(width: 24, height: 24)
+                        }
+                        .help("Uninstall \(app.name)…")
+                        .accessibilityLabel("Uninstall \(app.name)")
+                        .disabled(model.busy)
+                    }
+                }
+            }
+            .contextMenu {
+                Button("Reveal in Finder") { revealInFinder(app.url) }
+                if app.removable {
+                    Divider()
+                    Button("Uninstall \(app.name)…", role: .destructive) { includeSupportFiles = false; pending = app }
+                }
+            }
+
+            if open {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(app.leftovers, id: \.self) { path in
+                        HStack {
+                            Text(FS.tildePath(path)).monoSecondary().textSelection(.enabled)
+                                .lineLimit(2).truncationMode(.middle)
+                            Spacer(minLength: 8)
+                            Button { revealInFinder(path) } label: {
+                                Image(systemName: "folder").frame(width: 24, height: 24)
+                            }
+                            .buttonStyle(.borderless).foregroundStyle(Theme.secondary)
+                            .help("Reveal in Finder")
+                            .accessibilityLabel("Reveal \(path.lastPathComponent) in Finder")
+                        }
+                    }
+                }
+                .padding(.leading, 46).padding(.trailing, 10).padding(.vertical, 6)
+            }
+        }
+    }
+
     private func toggle(_ app: AppInfo) {
-        withAnimation(Motion.disclosure) {
+        withAnimation(reduceMotion ? nil : Motion.disclosure) {
             if expanded.contains(app.url) { expanded.remove(app.url) } else { expanded.insert(app.url) }
         }
     }
@@ -162,8 +218,8 @@ struct AppsView: View {
             .sorted {
                 switch sort {
                 case "Name": return $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                case "Least recently used": return ($0.lastUsed ?? .distantFuture, $0.name) < ($1.lastUsed ?? .distantFuture, $1.name)
-                case "Most leftovers": return ($0.leftoverSize, $0.leftovers.count, $0.name) > ($1.leftoverSize, $1.leftovers.count, $1.name)
+                case "Least recently used": return ($0.lastUsed ?? .distantFuture, $0.name) < ($1.lastUsed ?? .distantFuture, $0.name)
+                case "Most support data": return ($0.leftoverSize, $0.leftovers.count, $0.name) > ($1.leftoverSize, $1.leftovers.count, $0.name)
                 default: return ($0.size + $0.leftoverSize, $0.name) > ($1.size + $1.leftoverSize, $1.name)
                 }
             }

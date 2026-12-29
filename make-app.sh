@@ -34,6 +34,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/BigMac "$APP/Contents/MacOS/BigMac"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/hosts-blocklist.txt "$APP/Contents/Resources/"
+if [[ -d Resources/Assets ]]; then
+  ditto --norsrc --noextattr Resources/Assets "$APP/Contents/Resources/Assets"
+fi
 
 # The Chrome and Firefox extension isn't in this repository:
 # scripts/bundle-browser-extension.sh copies it at build time and lists its files' SHA-256 beside it.

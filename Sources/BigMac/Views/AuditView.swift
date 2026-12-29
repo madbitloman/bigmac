@@ -6,11 +6,11 @@ struct AuditView: View {
 
     @Environment(AuditModel.self) private var model
     @Environment(NetworkModel.self) private var network
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var onlySuspicious = true
     @State private var facets: Set<Facet> = []
     @State private var expanded: Set<String> = []
     @State private var query = ""
-    /// At most one confirmation is open at a time: the removal sheet, a move-to-Trash dialog, or a quit dialog.
     enum Confirming {
         case remove(AuditItem, RemovalPlan)
         case trash(AuditItem)
@@ -52,6 +52,19 @@ struct AuditView: View {
             .sorted { (model.severity($0), $1.title) > (model.severity($1), $0.title) }
     }
 
+    /// Order finding sections by their highest visible severity so High-risk items appear first.
+    private var orderedSections: [(kind: AuditItem.Kind, items: [AuditItem])] {
+        AuditItem.Kind.allCases.compactMap { kind in
+            let items = visible.filter { $0.kind == kind }
+            return items.isEmpty ? nil : (kind, items)
+        }.sorted { a, b in
+            let maxA = a.items.map(model.severity).max() ?? .none
+            let maxB = b.items.map(model.severity).max() ?? .none
+            if maxA != maxB { return maxA > maxB }
+            return a.kind.rawValue < b.kind.rawValue
+        }
+    }
+
     private func toggle(_ f: Facet) {
         if f == .dismissed || facets.contains(.dismissed) { facets = facets.contains(f) ? [] : [f]; return }
         if facets.contains(f) { facets.remove(f) } else { facets.insert(f) }
@@ -59,50 +72,68 @@ struct AuditView: View {
 
     var body: some View {
         @Bindable var model = model
-        PaneView(title: "Security Audit", status: model.status, busy: model.busy) {
-            FilterChip(title: "Suspicious", isOn: $onlySuspicious).disabled(!facets.isEmpty)
-                .help("Hide items with nothing to look at. The summary filters below override this.")
-            FilterChip(title: "AI triage", isOn: $model.triageAfterScan)
-                .help("After collecting, send flagged items (redacted, opaque ids) to the model chosen in Settings: \(model.provider.title)")
-            Button { Task { await model.triage() } } label: { ActionLabel("Ask AI", symbol: "sparkle") }
-                .buttonStyle(.ghost).disabled(model.busy || model.report.observations.isEmpty)
+        PaneView(title: "Security Audit", status: model.status, busy: model.busy,
+                 cancel: model.cancel) {
+            Menu {
+                Button("Run AI review now") { Task { await model.triage() } }
+                    .disabled(model.busy || model.report.observations.isEmpty)
+                Divider()
+                Toggle("AI review after scan (\(model.provider.title))", isOn: $model.triageAfterScan)
+            } label: {
+                ActionLabel("Ask AI", symbol: "sparkle")
+            }
+            .buttonStyle(.ghost).fixedSize()
+            .help("Send redacted flagged items to \(model.provider.title) for triage")
+
             if !model.report.observations.isEmpty {
                 Button {
                     copyText(model.markdownReport())
                     message = "Copied redacted Markdown audit report to clipboard."
-                } label: { ActionLabel("Export", symbol: "doc.on.doc") }
-                .buttonStyle(.ghost).fixedSize()
-                .help("Copies a redacted Markdown summary of flagged findings to the clipboard.")
+                } label: { ActionLabel("Copy Report", symbol: "doc.on.doc") }
+                .buttonStyle(.ghost)
             }
-            if model.scanning {
-                Button("Cancel") { model.cancel() }.buttonStyle(.ghost)
+            if !model.scanning {
+                Button { Task { await model.run() } } label: { ActionLabel("Run audit", key: "⌘R") }
+                    .buttonStyle(.primary).keyboardShortcut("r").disabled(model.busy)
             }
-            Button { Task { await model.run() } } label: { ActionLabel("Run audit", key: "⌘R") }
-                .buttonStyle(.primary).keyboardShortcut("r").disabled(model.busy)
         } content: {
             CardColumn {
                 if let message { Callout(symbol: "info.circle", text: message, tint: Theme.blue, actionTitle: "Dismiss") { self.message = nil } }
                 if model.lastScan == nil && model.report.observations.isEmpty && !model.scanning {
                     EmptyState(symbol: "shield.lefthalf.filled", title: "No audit yet",
-                               message: "A read-only sweep for fraud and malware footholds: persistence, unsigned processes, HTTPS interception, remote-access tools, browser and system extensions. Takes about 10 seconds.") {
+                               message: "A read-only sweep for persistence, unsigned processes, HTTPS interception, remote-access tools, and browser or system extensions.",
+                               artwork: .security) {
                         Button { Task { await model.run() } } label: { ActionLabel("Run audit", key: "⌘R") }.buttonStyle(.primary)
                     }
                 } else {
                     summary
                     if !model.report.observations.isEmpty {
-                        SearchField(text: $query, prompt: "Filter findings, signals or paths…")
+                        HStack(spacing: 10) {
+                            SearchField(text: $query, prompt: "Filter findings, signals or paths…")
+                            OptionToggle(title: "Suspicious only", isOn: $onlySuspicious).disabled(!facets.isEmpty)
+                        }
                     }
                     if visible.isEmpty {
                         EmptyState(symbol: "line.3.horizontal.decrease", title: "Nothing matches",
                                    message: "No items match the selected filters.") {
                             Button { facets = []; query = ""; onlySuspicious = false } label: { ActionLabel("Clear filters") }.buttonStyle(.ghost)
                         }
-                    }
-                    ForEach(AuditItem.Kind.allCases, id: \.self) { kind in
-                        let items = visible.filter { $0.kind == kind }
-                        if !items.isEmpty {
-                            Card(kind.rawValue, symbol: kind.symbol, trailing: "\(items.count)") {
-                                CardRows { ForEach(items) { row($0) } }
+                    } else {
+                        Card(nil) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                ForEach(Array(orderedSections.enumerated()), id: \.element.kind) { idx, section in
+                                    if idx > 0 { Hairline() }
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: section.kind.symbol).font(.system(size: 11)).foregroundStyle(Theme.tertiary)
+                                            Text(section.kind.rawValue).font(Theme.label).foregroundStyle(Theme.secondary).textCase(.uppercase)
+                                            Text("(\(section.items.count))").font(Theme.label).foregroundStyle(Theme.tertiary)
+                                        }
+                                        CardRows {
+                                            ForEach(section.items) { row($0) }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -110,8 +141,9 @@ struct AuditView: View {
                         Card("Not covered", symbol: "info.circle") {
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(model.report.notes, id: \.self) { note in
-                                    VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 8) {
                                         Text(note).font(Theme.small).foregroundStyle(Theme.secondary).textSelection(.enabled)
+                                        Spacer(minLength: 8)
                                         ForEach(["sudo profiles show", "sudo sfltool dumpbtm"].filter { note.contains($0) }, id: \.self) { command in
                                             Button("Copy command", systemImage: "doc.on.doc") { copyText(command) }
                                                 .buttonStyle(.ghost).help(command)
@@ -146,39 +178,43 @@ struct AuditView: View {
         }
     }
 
-    /// Counts per level and verdict. Click to filter.
+    /// Clearly separated Severity and AI assessment counter groups (overlapping dimensions, never additive).
     private var summary: some View {
         let live = model.report.observations.filter { !model.isDismissed($0) }
         let levels = live.map(model.severity)
         let calls = live.compactMap { model.verdicts[$0.id]?.call }
         let fp = model.report.observations.count - live.count
-        return Card("Findings", trailing: "\(model.report.observations.count) checked") {
-            if !facets.isEmpty { Button("Show all") { facets = [] }.buttonStyle(.link) }
-        } content: {
-            let urgent = levels.contains(.high) || calls.contains(.confirmed)
-            let review = levels.contains(.medium) || calls.contains(.needsValidation)
-            if !model.scanning {
-                Callout(symbol: urgent ? "exclamationmark.shield.fill" : "checkmark.shield.fill",
-                        text: urgent ? "High-risk or suspicious findings need attention" : review ? "Some findings need a closer look" : "No high-risk footholds found",
-                        tint: urgent ? Theme.red : review ? Theme.orange : Theme.green)
-                Text("Based on this on-demand audit. See Not covered for checks that could not run.")
-                    .font(Theme.small).foregroundStyle(Theme.secondary)
-            }
-            HStack(spacing: 6) {
-                stat("High", levels.filter { $0 == .high }.count, Theme.red, .level(.high))
-                stat("Medium", levels.filter { $0 == .medium }.count, Theme.orange, .level(.medium))
-                stat("Low", levels.filter { $0 == .low }.count, Theme.yellow, .level(.low))
-                Divider().frame(height: 40).padding(.horizontal, 6)
-                stat("Suspicious", calls.filter { $0 == .confirmed }.count, Theme.red, .call(.confirmed))
-                stat("To check", calls.filter { $0 == .needsValidation }.count, Theme.orange, .call(.needsValidation))
-                stat("Benign", calls.filter { $0 == .benign }.count, Theme.green, .call(.benign))
+        return Card(nil) {
+            HStack(alignment: .top, spacing: 18) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Severity").font(Theme.label).foregroundStyle(Theme.tertiary).textCase(.uppercase)
+                    HStack(spacing: 4) {
+                        stat("High", levels.filter { $0 == .high }.count, Theme.red, .level(.high))
+                        stat("Medium", levels.filter { $0 == .medium }.count, Theme.orange, .level(.medium))
+                        stat("Low", levels.filter { $0 == .low }.count, Theme.yellow, .level(.low))
+                    }
+                    .padding(.leading, -9)
+                }
+                Divider().frame(height: 52)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("AI assessment").font(Theme.label).foregroundStyle(Theme.tertiary).textCase(.uppercase)
+                    HStack(spacing: 4) {
+                        stat("Suspicious", calls.filter { $0 == .confirmed }.count, Theme.red, .call(.confirmed))
+                        stat("To check", calls.filter { $0 == .needsValidation }.count, Theme.orange, .call(.needsValidation))
+                        stat("Benign", calls.filter { $0 == .benign }.count, Theme.green, .call(.benign))
+                    }
+                    .padding(.leading, -9)
+                }
                 if fp > 0 {
-                    Divider().frame(height: 40).padding(.horizontal, 6)
-                    stat("False positives", fp, Theme.secondary, .dismissed)
+                    Divider().frame(height: 52)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Dismissed").font(Theme.label).foregroundStyle(Theme.tertiary).textCase(.uppercase)
+                        stat("False pos.", fp, Theme.secondary, .dismissed).padding(.leading, -9)
+                    }
                 }
                 Spacer(minLength: 0)
+                if !facets.isEmpty { Button("Show all") { facets = [] }.buttonStyle(.link).font(Theme.small) }
             }
-            .padding(.horizontal, -10)
         }
     }
 
@@ -190,10 +226,14 @@ struct AuditView: View {
         let verdict = model.verdicts[o.id]
         let open = expanded.contains(o.id)
         let fp = model.isDismissed(o)
-        return Row(selected: open) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    Pill(text: model.severity(o).label, tint: Theme.risk(model.severity(o))).frame(width: 74, alignment: .leading)
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : Motion.disclosure) {
+                    if open { expanded.remove(o.id) } else { expanded.insert(o.id) }
+                }
+            } label: {
+                Row(selected: open) {
+                    Pill(text: model.severity(o).label, tint: Theme.risk(model.severity(o))).frame(width: 72, alignment: .leading)
                     Text(o.title).fontWeight(.medium).lineLimit(1).foregroundStyle(fp ? Theme.secondary : Theme.text)
                     if model.isNewFinding(o) {
                         Pill(text: "New", tint: Theme.blue, dot: false)
@@ -202,17 +242,20 @@ struct AuditView: View {
                         .font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(1)
                     Spacer(minLength: 8)
                     if fp {
-                        Pill(text: "False positive", tint: Theme.tertiary)
+                        Pill(text: "False positive", tint: Theme.tertiary, dot: false)
                     } else if let verdict {
                         Pill(text: verdict.call.label, tint: verdict.call == .confirmed ? Theme.red : verdict.call == .benign ? Theme.green : Theme.orange)
                     }
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.tertiary)
-                        .rotationEffect(.degrees(open ? 180 : 0))
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.tertiary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
                 }
-                if open { detail(o, verdict).padding(.leading, 84) }
             }
-            .contentShape(Rectangle())
-            .onTapGesture { withAnimation(Motion.disclosure) { if open { expanded.remove(o.id) } else { expanded.insert(o.id) } } }
+            .buttonStyle(.plain)
+            .accessibilityHint(open ? "Collapse finding details" : "Expand finding details")
+            if open {
+                detail(o, verdict)
+                    .padding(.leading, 82).padding(.trailing, 10).padding(.vertical, 8)
+            }
         }
         .contextMenu { actions(o) }
     }
@@ -229,8 +272,8 @@ struct AuditView: View {
             if let verdict {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
-                        Image(systemName: "sparkle").font(.system(size: 10)).foregroundStyle(Theme.accent)
-                        Text("AI").font(Theme.label).foregroundStyle(Theme.secondary)
+                        Image(systemName: "sparkle").font(.system(size: 10)).foregroundStyle(Theme.secondary)
+                        Text("AI assessment").font(Theme.label).foregroundStyle(Theme.secondary)
                         if !verdict.atRisk.isEmpty, verdict.call != .benign {
                             Text("· at risk: \(verdict.atRisk)").font(Theme.label).foregroundStyle(Theme.secondary)
                         }
@@ -240,7 +283,7 @@ struct AuditView: View {
                         .textSelection(.enabled)
                 }
                 .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             HStack(spacing: 6) {
                 if o.id == "posture:firewall" || o.id == "posture:stealth", model.severity(o) > .none {
@@ -383,7 +426,7 @@ struct RemovalSheet: View {
                 ForEach(plan.targets) { t in
                     let binding = Binding(get: { selected.contains(t.id) }, set: { if $0 { selected.insert(t.id) } else { selected.remove(t.id) } })
                     HStack(spacing: 10) {
-                        CheckBox(isOn: binding, disabled: t.url == plan.plist)
+                        CheckBox("Remove \(FS.tildePath(t.url))", isOn: binding, disabled: t.url == plan.plist)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(FS.tildePath(t.url)).font(Theme.mono).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
                             Text(t.why + (t.needsAdmin ? " · needs admin" : "")).font(Theme.small).foregroundStyle(Theme.secondary)

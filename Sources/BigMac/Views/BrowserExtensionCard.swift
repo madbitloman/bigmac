@@ -1,159 +1,155 @@
 import SwiftUI
 
-/// "Chrome and Firefox": ad, tracker, pop-up and YouTube blocking for Chromium browsers and Firefox.
-/// Supports 1-click install when a Chrome Web Store ID or Mozilla-signed Firefox .xpi is bundled,
-/// with clean guided unpacked / temporary add-on fallback.
+/// "Other Browsers": one clean row per detected Chromium/Firefox browser with its real macOS app icon
+/// and on-demand setup instructions (or direct Store / signed .xpi install when available).
 struct BrowserExtensionCard: View {
     @Environment(AdBlockModel.self) private var model
-    @State private var showManualSteps = false
-
-    private var chromium: [BrowserExtension.Browser] { model.browsers.filter { $0.engine == .chromium } }
-    private var firefox: [BrowserExtension.Browser] { model.browsers.filter { $0.engine == .firefox } }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var expandedBrowserID: String?
 
     var body: some View {
-        Card("Chrome and Firefox", symbol: "puzzlepiece.extension", trailing: model.browserExtension.map { "Version \($0.version)" }) {
+        Card("Chrome and Firefox", trailing: model.browserExtension.map { "Version \($0.version)" }) {
             if let bundled = model.browserExtension {
                 CardRows {
                     SettingRow(title: bundled.name,
-                               detail: "Ad, tracker, pop-up and YouTube blocking for Chrome, Brave, Edge, Arc, Vivaldi, Opera and Firefox. Keeps its own settings under its toolbar button.") {
-                        Button { model.showBrowserExtension() } label: { ActionLabel("Show Extension in Finder", symbol: "folder") }
+                               detail: "Ad, tracker, pop-up and YouTube blocking for Chromium browsers and Firefox. Keeps its own settings under its toolbar button.") {
+                        Button { model.showBrowserExtension() } label: { ActionLabel("Show in Finder", symbol: "folder") }
                             .buttonStyle(.ghost)
                     }
                 }
                 if let note = model.browserExtensionNote {
-                    Callout(symbol: "checkmark.circle", text: note, tint: Theme.green)
+                    Text(note).font(Theme.small).foregroundStyle(Theme.green)
                 }
                 if model.browsers.isEmpty {
-                    Note("No Chrome, Brave, Edge, Arc, Vivaldi, Opera or Firefox found on this Mac. Install one, then come back here.")
+                    Note("No Chrome, Brave, Edge, Arc, Vivaldi, Opera or Firefox found on this Mac.")
+                } else {
+                    Hairline()
+                    CardRows {
+                        ForEach(model.browsers) { browser in
+                            browserRow(browser)
+                        }
+                    }
                 }
-                if !chromium.isEmpty { chromiumSection }
-                if !firefox.isEmpty { firefoxSection }
             } else {
                 Note("This copy of BigMac was built without the Chrome and Firefox extension.")
             }
         }
     }
 
-    // MARK: Chromium (Chrome, Brave, Edge, Arc, Vivaldi, Opera)
-
-    private var chromiumSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Hairline()
-            HStack(alignment: .center, spacing: 8) {
-                HStack(spacing: 4) {
-                    ForEach(chromium.prefix(4)) { BrowserGlyph(bundleID: $0.id, size: 20) }
-                }
-                Text(ListFormatter.localizedString(byJoining: chromium.map(\.name))).fontWeight(.semibold)
-                Spacer(minLength: 8)
-                if model.chromeWebStoreID != nil {
-                    Pill(text: "1-click store install", tint: Theme.green)
-                }
-            }
-            if model.chromeWebStoreID != nil {
-                CardRows {
-                    ForEach(chromium) { browser in
-                        Row {
-                            BrowserGlyph(bundleID: browser.id, size: 22)
-                            Text(browser.name).fontWeight(.medium)
-                            Spacer()
-                            if browser.externalExtensionsRelPath != nil {
-                                let registered = model.registeredExternalBrowsers.contains(browser.id)
-                                Button(registered ? "Auto-install registered" : "Auto-install on launch") {
-                                    model.toggleExternalRegistration(for: browser)
-                                }
-                                .buttonStyle(.ghost)
-                                .help("Writes Chromium's External Extensions JSON so \(browser.name) prompts to enable it automatically.")
-                            }
-                            Button("Install in \(browser.name)") {
-                                model.openChromeWebStore(in: browser)
-                            }
-                            .buttonStyle(.primary)
-                        }
+    private func browserRow(_ browser: BrowserExtension.Browser) -> some View {
+        let open = expandedBrowserID == browser.id
+        return VStack(alignment: .leading, spacing: 0) {
+            Row(selected: open) {
+                Button {
+                    withAnimation(reduceMotion ? nil : Motion.disclosure) {
+                        expandedBrowserID = open ? nil : browser.id
                     }
+                } label: {
+                    HStack(spacing: 10) {
+                        BrowserAppIcon(bundleID: browser.id, size: 20)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(browser.name).fontWeight(.medium).foregroundStyle(Theme.text)
+                            Text(browserSubtitle(browser)).font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                    }
+                    .contentShape(Rectangle())
                 }
-                DisclosureGroup("Or load unpacked from disk (developer mode)", isExpanded: $showManualSteps) {
-                    chromiumManualSteps.padding(.top, 6)
+                .buttonStyle(.plain)
+
+                browserPrimaryAction(browser)
+
+                Button {
+                    withAnimation(reduceMotion ? nil : Motion.disclosure) {
+                        expandedBrowserID = open ? nil : browser.id
+                    }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.tertiary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .frame(width: 24, height: 24)
                 }
-                .font(Theme.small).foregroundStyle(Theme.secondary)
-            } else {
-                chromiumManualSteps
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(open ? "Hide" : "Show") \(browser.name) setup steps")
+            }
+
+            if open {
+                browserDetails(browser)
+                    .padding(.leading, 40).padding(.trailing, 12).padding(.vertical, 8)
             }
         }
     }
 
-    private var chromiumManualSteps: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            FlowLayout(spacing: 8) {
-                ForEach(chromium) { browser in
-                    Button { model.openExtensionsPage(of: browser) } label: {
-                        HStack(spacing: 6) {
-                            BrowserGlyph(bundleID: browser.id, size: 16)
-                            Text("Open \(browser.name) Extensions")
-                        }
-                    }
+    private func browserSubtitle(_ browser: BrowserExtension.Browser) -> String {
+        switch browser.engine {
+        case .chromium:
+            if model.chromeWebStoreID != nil { return "Available via Chrome Web Store" }
+            return "Load unpacked in Developer mode"
+        case .firefox:
+            if model.signedFirefoxXPI != nil { return "Signed add-on ready — stays installed permanently" }
+            return "Temporary add-on — removed when Firefox quits"
+        }
+    }
+
+    @ViewBuilder
+    private func browserPrimaryAction(_ browser: BrowserExtension.Browser) -> some View {
+        switch browser.engine {
+        case .chromium:
+            if model.chromeWebStoreID != nil {
+                Button("Install from Store…") { model.openChromeWebStore(in: browser) }
+                    .buttonStyle(.ghost)
+            } else {
+                Button("Open Extensions") { model.openExtensionsPage(of: browser) }
                     .buttonStyle(.ghost)
                     .help("Opens \(browser.extensionsPage) in \(browser.name) and copies the address.")
-                }
             }
-            StepList(steps: [
-                "Click Show Extension in Finder. BigMac puts it in a stable folder that stays put across updates.",
-                "Open the browser's extensions page and switch on Developer mode.",
-                "Click Load unpacked and choose the BrowserExtension folder.",
-                "After a BigMac update, click Show Extension in Finder again, then the extension's Reload button.",
-            ])
-            Note("The browser lists it as an unpacked extension and may show a developer-mode banner on startup. Once published to the Chrome Web Store, BigMac switches automatically to 1-click store install.")
+        case .firefox:
+            if model.signedFirefoxXPI != nil {
+                Button("Install Add-on…") { model.installSignedFirefoxXPI(in: browser) }
+                    .buttonStyle(.ghost)
+            } else {
+                Button("Open Add-ons") { model.openExtensionsPage(of: browser) }
+                    .buttonStyle(.ghost)
+                    .help("Opens \(browser.extensionsPage) in \(browser.name) and copies the address.")
+            }
         }
     }
 
-    // MARK: Firefox
-
-    private var firefoxSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Hairline()
-            HStack(alignment: .center, spacing: 8) {
-                BrowserGlyph(brand: .firefox, size: 20)
-                Text(ListFormatter.localizedString(byJoining: firefox.map(\.name))).fontWeight(.semibold)
-                Spacer(minLength: 8)
-                if model.signedFirefoxXPI != nil {
-                    Pill(text: "Signed add-on ready", tint: Theme.green)
-                }
-            }
-            if model.signedFirefoxXPI != nil {
-                CardRows {
-                    ForEach(firefox) { browser in
-                        Row {
-                            BrowserGlyph(bundleID: browser.id, size: 22)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(browser.name).fontWeight(.medium)
-                                Text("Permanent install via Mozilla-signed .xpi add-on").font(Theme.small).foregroundStyle(Theme.secondary)
-                            }
-                            Spacer()
-                            Button("Install in \(browser.name)") {
-                                model.installSignedFirefoxXPI(in: browser)
-                            }
-                            .buttonStyle(.primary)
-                        }
-                    }
-                }
-            } else {
-                FlowLayout(spacing: 8) {
-                    ForEach(firefox) { browser in
-                        Button { model.openExtensionsPage(of: browser) } label: {
-                            HStack(spacing: 6) {
-                                BrowserGlyph(bundleID: browser.id, size: 16)
-                                Text("Open \(browser.name) Add-ons")
-                            }
+    @ViewBuilder
+    private func browserDetails(_ browser: BrowserExtension.Browser) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch browser.engine {
+            case .chromium:
+                if model.chromeWebStoreID != nil, browser.externalExtensionsRelPath != nil {
+                    let registered = model.registeredExternalBrowsers.contains(browser.id)
+                    HStack(spacing: 8) {
+                        Button(registered ? "Remove auto-prompt" : "Prompt on next launch") {
+                            model.toggleExternalRegistration(for: browser)
                         }
                         .buttonStyle(.ghost)
-                        .help("Opens \(browser.extensionsPage) in \(browser.name) and copies the address.")
+                        Text("Registers Chromium's External Extensions JSON for \(browser.name).")
+                            .font(Theme.small).foregroundStyle(Theme.secondary)
                     }
                 }
                 StepList(steps: [
-                    "Click Show Extension in Finder.",
-                    "Open the add-ons page (This Firefox) and click Load Temporary Add-on.",
-                    "Choose manifest.json in the BrowserExtension folder.",
+                    "Click Show in Finder to copy the extension to a stable folder that stays put across updates.",
+                    "Open \(browser.extensionsPage) and turn on Developer mode.",
+                    "Click Load unpacked and choose the BrowserExtension folder.",
+                    "After a BigMac update, click Show in Finder again, then Reload in \(browser.name).",
                 ])
-                Note("Firefox keeps an unsigned temporary add-on until it quits, so load it again after restarting. When a Mozilla-signed add-on is bundled, BigMac installs it permanently in one click.")
+            case .firefox:
+                if model.signedFirefoxXPI != nil {
+                    Text("Click Install Add-on… to open the Mozilla-signed .xpi directly in \(browser.name) and confirm installation.")
+                        .font(Theme.small).foregroundStyle(Theme.secondary)
+                } else {
+                    StepList(steps: [
+                        "Click Show in Finder.",
+                        "Open \(browser.extensionsPage) and click Load Temporary Add-on.",
+                        "Choose manifest.json inside the BrowserExtension folder.",
+                    ])
+                    Note("Firefox removes unsigned temporary add-ons when it quits.")
+                }
             }
         }
     }
@@ -163,13 +159,13 @@ private struct StepList: View {
     let steps: [String]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(index + 1).").monospacedDigit().foregroundStyle(Theme.secondary).frame(width: 18, alignment: .trailing)
+                    Text("\(index + 1).").monospacedDigit().foregroundStyle(Theme.tertiary).frame(width: 16, alignment: .trailing)
                     Text(step).fixedSize(horizontal: false, vertical: true)
                 }
-                .font(Theme.small)
+                .font(Theme.small).foregroundStyle(Theme.secondary)
             }
         }
     }

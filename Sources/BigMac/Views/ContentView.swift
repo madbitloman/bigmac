@@ -79,20 +79,15 @@ struct ContentView: View {
             Sidebar(pane: $navigation.selectedPane)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
         } detail: {
-            Group {
-                switch navigation.selectedPane ?? .overview {
-                case .overview: OverviewView { navigation.selectedPane = $0 }
-                case .clean: CleanView()
-                case .duplicates: DuplicatesView()
-                case .apps: AppsView()
-                case .adBlock: AdBlockView()
-                case .network: NetworkView()
-                case .audit: AuditView()
-                }
+            switch navigation.selectedPane ?? .overview {
+            case .overview: OverviewView { navigation.selectedPane = $0 }
+            case .clean: CleanView()
+            case .duplicates: DuplicatesView()
+            case .apps: AppsView()
+            case .adBlock: AdBlockView()
+            case .network: NetworkView()
+            case .audit: AuditView()
             }
-            .id(navigation.selectedPane ?? .overview)
-            .transition(.opacity)
-            .animation(Motion.micro, value: navigation.selectedPane)
         }
         .focusedSceneValue(\.pane, $navigation.selectedPane)
         .onAppear { if initial != .overview { navigation.selectedPane = initial } }
@@ -142,7 +137,7 @@ private struct Sidebar: View {
                 ScanSweepBadge(tint: Theme.secondary, size: 12).accessibilityLabel("Scanning")
             } else if p == .network && network.running {
                 Spacer(minLength: 0)
-                LiveDot(color: Theme.green, active: true).accessibilityLabel("Watching live")
+                LiveDot(color: Theme.green).accessibilityLabel("Watching live")
             }
         }
             .font(.system(size: 13.5))
@@ -175,8 +170,12 @@ private struct Sidebar: View {
         case .network where network.running:
             return Text("live").foregroundStyle(Theme.green)
         case .audit where !audit.report.observations.isEmpty:
-            let high = audit.report.observations.filter { audit.severity($0) == .high }.count
-            return high > 0 ? Text("\(high) high").foregroundStyle(Theme.red) : Text("clear").foregroundStyle(Theme.green)
+            let live = audit.report.observations.filter { !audit.isDismissed($0) }
+            let high = live.filter { audit.severity($0) == .high }.count
+            let medium = live.filter { audit.severity($0) == .medium }.count
+            if high > 0 { return Text("\(high) high").foregroundStyle(Theme.red) }
+            if medium > 0 { return Text("\(medium) review").foregroundStyle(Theme.orange) }
+            return Text("clear").foregroundStyle(Theme.green)
         default:
             return nil
         }

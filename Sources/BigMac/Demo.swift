@@ -48,6 +48,7 @@ enum Demo {
                                                             home.appending(path: "Desktop/Manual (1).pdf")]),
             DuplicateGroup(id: "c3", size: 6 * mb, files: [pics.appending(path: "Wallpapers/dunes.heic"), home.appending(path: "Downloads/dunes.heic")]),
         ]
+        duplicates.hasScanned = true
         duplicates.status = "\(duplicates.groups.count) groups · \(duplicates.wasted.bytes) reclaimable"
 
         let day: TimeInterval = 86_400

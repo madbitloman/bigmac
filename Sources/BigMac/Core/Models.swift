@@ -252,6 +252,7 @@ final class DuplicatesModel {
     var minSizeMB: Double = 1
     var groups: [DuplicateGroup] = []
     var selected: Set<URL> = []
+    var hasScanned = false
     private(set) var activity = Activity.idle
     var status = ""
 
@@ -292,7 +293,8 @@ final class DuplicatesModel {
         activity = .idle
         guard !token.isCancelled, !Task.isCancelled else { status = "Scan cancelled"; return }
         groups = found
-        status = "\(found.count) duplicate groups · \(wasted.bytes) reclaimable"
+        hasScanned = true
+        status = found.isEmpty ? "No duplicates found" : "\(found.count) duplicate groups · \(wasted.bytes) reclaimable"
     }
 
     func cancelScan() {

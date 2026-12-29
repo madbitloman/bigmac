@@ -22,6 +22,8 @@ enum Snapshot {
         if arguments.contains("demo") {
             Demo.fill(junk: junk, duplicates: duplicates, apps: apps, network: network, audit: audit)
             Demo.fill(adBlock: adBlock)
+        } else if arguments.contains("empty") {
+            stats.fillDemo()
         } else {
             async let a: Void = audit.run()
             async let j: Void = junk.scan()
@@ -32,7 +34,7 @@ enum Snapshot {
         }
         if arguments.contains("demo") {
             stats.fillDemo()
-        } else {
+        } else if !arguments.contains("empty") {
             // Readings a moment apart, so CPU load and its graph have something to show.
             for _ in 0..<12 { stats.sample(); try? await Task.sleep(for: .milliseconds(150)) }
         }

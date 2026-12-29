@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The first pane: this Mac at a glance (live CPU, memory and disk), then where each of BigMac's tools stands,
-/// with its one-click action. Readings update every 2 s only while this pane is on screen.
+/// The first pane: this Mac at a glance (live CPU, memory and disk while visible) and a compact, unified
+/// Tools list with truthful status and one-click actions.
 struct OverviewView: View {
     @Environment(SystemStats.self) private var stats
     @Environment(JunkModel.self) private var junk
@@ -17,6 +17,11 @@ struct OverviewView: View {
 
     private var scanning: Bool { junk.scanning || apps.scanning || network.mode == .snapshot || audit.scanning }
 
+    private var hardwareSubtitle: String {
+        let chip = stats.chip.isEmpty ? stats.model : stats.chip
+        return "\(chip) · \(stats.cores) cores · \(Format.memory(stats.memory.total)) · up \(Format.uptime(stats.uptime))"
+    }
+
     private func scanAll() {
         Task { await junk.scan() }
         Task { await apps.scan() }
@@ -24,63 +29,43 @@ struct OverviewView: View {
         Task { await audit.run() }
     }
 
+    private func stopAll() {
+        junk.cancelScan(); apps.cancelScan(); audit.cancel()
+        if network.mode == .snapshot { network.stop() }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                OverviewHeader()
-                if scanning {
-                    Button("Stop", systemImage: "stop.fill") {
-                        junk.cancelScan(); apps.cancelScan(); audit.cancel()
-                        if network.mode == .snapshot { network.stop() }
-                    }.buttonStyle(.ghost)
-                } else {
-                    Button("Scan All", systemImage: "sparkle.magnifyingglass", action: scanAll)
-                        .buttonStyle(.primary).disabled(junk.busy || apps.busy || audit.busy)
-                }
-            }.padding(.trailing, Theme.gutter)
-            Divider()
-            ScrollView {
+        PaneView(title: stats.computerName, status: hardwareSubtitle, busy: scanning, cancel: stopAll) {
+            if !scanning {
+                Button { scanAll() } label: { ActionLabel("Scan All", symbol: "magnifyingglass", key: "⌘R") }
+                    .buttonStyle(.primary).keyboardShortcut("r")
+                    .disabled(junk.busy || apps.busy || audit.busy)
+            }
+        } content: {
+            CardColumn {
                 if !adBlock.demo && !dismissedFDA && !fullDiskAccess {
-                    Callout(symbol: "lock.shield", text: "Ready for a fuller scan? Full Disk Access lets BigMac inspect protected folders.",
+                    Callout(symbol: "lock.shield", text: "Grant Full Disk Access so BigMac can inspect protected folders.",
                             actionTitle: "Open Settings", dismiss: { dismissedFDA = true }, action: openFullDiskAccessSettings)
-                        .padding(.horizontal, Theme.gutter).padding(.top, 12)
                 }
-                protectionBanner
-                    .padding(.horizontal, Theme.gutter).padding(.top, 14)
+                protectionSummary
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 16) {
-                        VStack(spacing: 16) {
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(spacing: 12) {
                             SummaryCard()
                             MemoryCard()
                             DiskCard()
-                        }.frame(minWidth: 380, maxWidth: .infinity)
-                        VStack(spacing: 10) {
-                            securityCard
-                            adBlockCard
-                            cleanCard
-                            duplicatesCard
-                            appsCard
-                            networkCard
-                        }.frame(minWidth: 380, maxWidth: .infinity)
+                        }.frame(minWidth: 360, maxWidth: .infinity)
+                        toolsCard.frame(minWidth: 380, maxWidth: .infinity)
                     }
-                    VStack(spacing: 14) {
+                    VStack(spacing: 12) {
                         SummaryCard()
                         MemoryCard()
                         DiskCard()
-                        securityCard
-                        adBlockCard
-                        cleanCard
-                        duplicatesCard
-                        appsCard
-                        networkCard
+                        toolsCard
                     }
                 }
-                .padding(Theme.gutter)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Theme.canvas.ignoresSafeArea())
-        .navigationTitle("Overview")
         .onAppear { stats.start() }
         .onDisappear { stats.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -92,167 +77,167 @@ struct OverviewView: View {
         }
     }
 
-    private var protectionBanner: some View {
+    // MARK: Truthful shared status summaries
+
+    private var adBlockStatusLabel: String {
+        guard adBlock.included else { return "Not included" }
+        guard adBlock.isEnabled else { return "Off" }
+        if adBlock.blockerEnabled == true && adBlock.webExtensionEnabled == true { return "On in Safari" }
+        if adBlock.blockerEnabled == true || adBlock.webExtensionEnabled == true { return "Partly on in Safari" }
+        return "Off in Safari"
+    }
+
+    private var adBlockStatusColor: Color {
+        guard adBlock.included, adBlock.isEnabled else { return Theme.secondary }
+        if adBlock.blockerEnabled == true && adBlock.webExtensionEnabled == true { return Theme.green }
+        if adBlock.blockerEnabled == true || adBlock.webExtensionEnabled == true { return Theme.orange }
+        return Theme.secondary
+    }
+
+    private func postureLabel(_ flag: Bool?) -> String {
+        guard let flag else { return "Unknown" }
+        return flag ? "On" : "Off"
+    }
+
+    private var protectionSummary: some View {
         let p = network.posture
-        let fwOn = p.firewallEnabled == true
-        let stealthOn = p.stealthMode == true
-        let highAudit = audit.report.observations.filter { !audit.isDismissed($0) && audit.severity($0) == .high }.count
+        let liveAudit = audit.report.observations.filter { !audit.isDismissed($0) }
+        let highAudit = liveAudit.filter { audit.severity($0) == .high }.count
+        let medAudit = liveAudit.filter { audit.severity($0) == .medium }.count
+        let fwUnknown = p.firewallEnabled == nil || p.stealthMode == nil
+        let fwBothOn = p.firewallEnabled == true && p.stealthMode == true
+
+        let headline: String
+        let symbol: String
+        let tint: Color
+        if highAudit > 0 {
+            headline = "\(highAudit) high-risk audit finding\(highAudit == 1 ? " needs" : "s need") review"
+            symbol = "exclamationmark.shield.fill"
+            tint = Theme.red
+        } else if medAudit > 0 {
+            headline = "\(medAudit) audit finding\(medAudit == 1 ? "" : "s") to check"
+            symbol = "shield.lefthalf.filled"
+            tint = Theme.orange
+        } else if fwUnknown {
+            headline = "Checking firewall posture"
+            symbol = "shield"
+            tint = Theme.secondary
+        } else if fwBothOn {
+            headline = "Firewall and Stealth Mode enabled"
+            symbol = "checkmark.shield.fill"
+            tint = Theme.green
+        } else {
+            headline = "Firewall or Stealth Mode is off"
+            symbol = "shield.lefthalf.filled"
+            tint = Theme.orange
+        }
+
         return Card(nil) {
-            HStack(spacing: 14) {
-                ShieldPulseIcon(
-                    symbol: highAudit > 0 ? "exclamationmark.shield.fill" : (fwOn && stealthOn ? "checkmark.shield.fill" : "shield.lefthalf.filled"),
-                    tint: highAudit > 0 ? Theme.red : (fwOn && stealthOn ? Theme.green : Theme.orange),
-                    size: 19,
-                    active: highAudit > 0 || network.running || scanning
-                )
+            HStack(spacing: 12) {
+                CeramicBurgerReliefView(size: 42)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(highAudit > 0 ? "\(highAudit) high-risk audit finding\(highAudit == 1 ? " needs" : "s need") review"
-                         : fwOn && stealthOn ? "Mac protection active"
-                         : "Firewall or Stealth Mode is off")
-                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
-                    Text("Firewall: \(p.firewallEnabled == nil ? "…" : fwOn ? "On" : "Off") · Stealth: \(p.stealthMode == nil ? "…" : stealthOn ? "On" : "Off") · pf blocks: \(p.blockedIPs.count) · Ad blocker: \(adBlock.isEnabled ? "On" : "Off")")
+                    HStack(spacing: 6) {
+                        StatusGlyph(symbol: symbol, tint: tint, size: 13)
+                        Text(headline).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(Theme.text)
+                    }
+                    Text("Firewall: \(postureLabel(p.firewallEnabled)) · Stealth: \(postureLabel(p.stealthMode)) · pf blocks: \(p.blockedIPs.count) · Safari blocking: \(adBlockStatusLabel)")
                         .font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                if highAudit > 0 {
+                if highAudit > 0 || medAudit > 0 {
                     Button("Review Security") { open(.audit) }.buttonStyle(.ghost)
                 } else if p.firewallEnabled == false || p.stealthMode == false {
-                    Button("Open Network Shield") { open(.network) }.buttonStyle(.ghost)
+                    Button("Firewall Settings") { open(.network) }.buttonStyle(.ghost)
                 }
             }
         }
     }
 
-    // MARK: BigMac's tools
+    // MARK: Unified Tools card
 
-    private var securityCard: some View {
-        let levels = audit.report.observations.filter { !audit.isDismissed($0) }.map(audit.severity)
-        let high = levels.filter { $0 == .high }.count, medium = levels.filter { $0 == .medium }.count
-        let ran = audit.lastScan != nil
-        return ToolCard(pane: .audit, open: open,
-                        value: !ran ? "Not run" : high > 0 ? "\(high) high" : medium > 0 ? "\(medium) medium" : "All clear",
-                        color: !ran ? Theme.tertiary : high > 0 ? Theme.red : medium > 0 ? Theme.orange : Theme.green,
-                        detail: ran ? audit.status : "Persistence, unsigned processes, interception, remote access",
+    private var toolsCard: some View {
+        let liveAudit = audit.report.observations.filter { !audit.isDismissed($0) }
+        let high = liveAudit.filter { audit.severity($0) == .high }.count
+        let med = liveAudit.filter { audit.severity($0) == .medium }.count
+        let auditRan = audit.lastScan != nil
+        let auditHeadline = !auditRan ? "Not run" : high > 0 ? "\(high) high" : med > 0 ? "\(med) to check" : "No flagged findings"
+        let auditColor = !auditRan ? Theme.secondary : high > 0 ? Theme.red : med > 0 ? Theme.orange : Theme.green
+        let auditDetail = !auditRan ? "Persistence, processes, interception, remote access"
+            : "\(liveAudit.count) checked" + (audit.lastScan.map { " · \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
+
+        let unusedApps = apps.apps.filter { $0.isUnused(days: apps.unusedDays) }.count
+        let flaggedNet = network.rows.filter { $0.level >= .medium }.count
+
+        let dupHeadline = !duplicates.hasScanned && duplicates.groups.isEmpty ? "Not scanned"
+            : duplicates.groups.isEmpty ? "No duplicates found" : duplicates.wasted.bytes
+        let dupDetail = duplicates.groups.isEmpty ? "Identical files verified by full SHA-256"
+            : "\(duplicates.groups.count) group\(duplicates.groups.count == 1 ? "" : "s")"
+
+        return Card("Tools") {
+            CardRows {
+                toolRow(.audit, headline: auditHeadline, headlineColor: auditColor, detail: auditDetail,
                         action: "Run audit", busy: audit.busy) { Task { await audit.run() } }
-    }
-
-    private var cleanCard: some View {
-        let found = junk.totalBytes
-        return ToolCard(pane: .clean, open: open,
-                        value: junk.results.isEmpty ? "Not scanned" : found.bytes,
-                        color: junk.results.isEmpty ? Theme.tertiary : Palette.free,
-                        detail: junk.results.isEmpty ? "Caches, logs, developer junk, Trash, old downloads" : junk.status,
+                if adBlock.included {
+                    let adDetail = adBlock.hosts.installed ? "\(adBlock.hosts.entries.formatted()) hosts blocked system-wide"
+                        : "\(adBlock.ruleCount.formatted()) Safari rules ready"
+                    toolRow(.adBlock, headline: adBlockStatusLabel, headlineColor: adBlockStatusColor, detail: adDetail,
+                            action: nil, busy: false) {}
+                }
+                toolRow(.clean,
+                        headline: junk.results.isEmpty ? "Not scanned" : junk.totalBytes.bytes,
+                        headlineColor: junk.results.isEmpty ? Theme.secondary : Theme.text,
+                        detail: junk.results.isEmpty ? "Caches, logs, developer junk, Trash, downloads" : "\(junk.itemCount) items across \(junk.results.count) categories",
                         action: "Scan", busy: junk.busy) { Task { await junk.scan() } }
-    }
-
-    private var duplicatesCard: some View {
-        ToolCard(pane: .duplicates, open: open,
-                 value: duplicates.groups.isEmpty ? "Not scanned" : duplicates.wasted.bytes,
-                 color: duplicates.groups.isEmpty ? Theme.tertiary : Palette.free,
-                 detail: duplicates.groups.isEmpty ? "Identical files, checked by full hash" : duplicates.status,
-                 action: "Scan", busy: duplicates.busy || duplicates.roots.isEmpty) { Task { await duplicates.scan() } }
-    }
-
-    private var appsCard: some View {
-        let unused = apps.apps.filter { $0.isUnused(days: apps.unusedDays) }.count
-        return ToolCard(pane: .apps, open: open,
-                        value: apps.apps.isEmpty ? "Not scanned" : "\(unused) unused",
-                        color: apps.apps.isEmpty ? Theme.tertiary : unused > 0 ? Theme.orange : Theme.text,
-                        detail: apps.apps.isEmpty ? "Last-used dates and leftover support files" : apps.status,
+                toolRow(.duplicates, headline: dupHeadline,
+                        headlineColor: duplicates.groups.isEmpty ? Theme.secondary : Theme.text,
+                        detail: dupDetail, action: "Scan", busy: duplicates.busy || duplicates.roots.isEmpty) { Task { await duplicates.scan() } }
+                toolRow(.apps,
+                        headline: apps.apps.isEmpty ? "Not scanned" : "\(unusedApps) unused",
+                        headlineColor: apps.apps.isEmpty ? Theme.secondary : unusedApps > 0 ? Theme.orange : Theme.text,
+                        detail: apps.apps.isEmpty ? "Last-used dates and app support files" : "\(apps.apps.count) installed apps",
                         action: "Scan", busy: apps.busy) { Task { await apps.scan() } }
-    }
-
-    private var networkCard: some View {
-        let flagged = network.rows.filter { $0.level >= .medium }.count
-        return ToolCard(pane: .network, open: open,
-                        value: network.rows.isEmpty ? "No reading" : "\(network.rows.count) open",
-                        color: network.rows.isEmpty ? Theme.tertiary : flagged > 0 ? Theme.orange : Theme.text,
-                        detail: network.rows.isEmpty ? "Open connections by process, with risk" : "\(flagged) flagged" + (network.running ? " · live" : ""),
+                toolRow(.network,
+                        headline: network.rows.isEmpty ? "No reading" : "\(network.rows.count) sockets",
+                        headlineColor: network.rows.isEmpty ? Theme.secondary : flaggedNet > 0 ? Theme.orange : Theme.text,
+                        detail: network.rows.isEmpty ? "Outbound and listening connections by process" : "\(flaggedNet) flagged" + (network.running ? " · live" : ""),
                         action: "Snapshot", busy: network.busy) { Task { await network.refresh() } }
-    }
-
-    @ViewBuilder private var adBlockCard: some View {
-        let on = adBlock.isEnabled && adBlock.blockerEnabled == true && adBlock.webExtensionEnabled == true
-        let partly = adBlock.safariBlocking && !on
-        if !adBlock.included {
-            ToolCard(pane: .adBlock, open: open, value: "Not included", color: Theme.tertiary,
-                     detail: "Not part of this build", action: nil, busy: false) {}
-        } else {
-            ToolCard(pane: .adBlock, open: open,
-                     value: on ? "On in Safari" : partly ? "Partly on in Safari" : "Off in Safari",
-                     color: on ? Theme.green : partly ? Theme.orange : Theme.tertiary,
-                     detail: adBlock.hosts.installed ? "\(adBlock.hosts.entries.formatted()) servers blocked system-wide"
-                                                     : "\(adBlock.ruleCount.formatted()) rules ready",
-                     action: nil, busy: false) {}
-        }
-    }
-}
-
-/// Only this header and the system cards observe the live samples.
-private struct OverviewHeader: View {
-    @Environment(SystemStats.self) private var stats
-    // MARK: Header
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 18) {
-            Image(nsImage: NSImage(named: NSImage.computerName) ?? NSImage()).resizable().frame(width: 64, height: 64)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(stats.computerName).font(.system(size: 20, weight: .bold)).foregroundStyle(Theme.text).lineLimit(1)
-                Text("Uptime: \(Format.uptime(stats.uptime))").font(.system(size: 14)).foregroundStyle(Theme.secondary)
-            }
-            Spacer(minLength: 24)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(stats.chip.isEmpty ? stats.model : stats.chip).font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.text)
-                Text("\(stats.model) · \(stats.cores) cores · \(Format.memory(stats.memory.total))")
-                    .font(.system(size: 14)).foregroundStyle(Theme.secondary)
             }
         }
-        .padding(.horizontal, Theme.gutter).padding(.top, 4).padding(.bottom, 20)
     }
 
-}
-
-/// One tool on the Overview: its headline number, a grey line of detail, and its main action.
-private struct ToolCard: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovered = false
-    let pane: Pane
-    let open: (Pane) -> Void
-    let value: String
-    let color: Color
-    let detail: String
-    let action: String?
-    let busy: Bool
-    let perform: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 9) {
-                PaneIconBadge(pane: pane, size: 24, active: hovered || busy)
-                Text(pane.rawValue).font(.system(size: 15, weight: .semibold))
-                if busy { ScanSweepBadge(tint: pane.tint, size: 13) }
-                Spacer(minLength: 4)
-                Button { open(pane) } label: { Label("Open", systemImage: "chevron.right").font(Theme.small) }
-                    .buttonStyle(.plain).foregroundStyle(Theme.secondary)
-            }
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(value).font(.system(size: 20, weight: .semibold, design: .rounded)).foregroundStyle(color)
-                        .animatedDigits(value: value).lineLimit(1).minimumScaleFactor(0.7)
-                    Text(detail).font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(1).help(detail)
+    private func toolRow(_ pane: Pane, headline: String, headlineColor: Color, detail: String,
+                         action: String?, busy: Bool, perform: @escaping () -> Void) -> some View {
+        Row {
+            Button { open(pane) } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: pane.symbol)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                        .frame(width: 20)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Text(pane.rawValue).font(.system(size: 13.5, weight: .medium)).foregroundStyle(Theme.text)
+                            Text(headline).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(headlineColor).monospacedDigit()
+                        }
+                        Text(detail).font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
                 }
-                Spacer(minLength: 8)
-                if let action {
-                    Button(action, action: perform).buttonStyle(.ghost).disabled(busy)
-                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            if busy {
+                ScanSweepBadge(tint: Theme.secondary, size: 14)
+            } else if let action {
+                Button(action, action: perform).buttonStyle(.ghost)
+            }
+            Button { open(pane) } label: {
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.tertiary)
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open \(pane.rawValue)")
         }
-        .padding(13)
-        .background(hovered ? Theme.surfaceElevated.opacity(0.6) : Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(hovered ? Theme.text.opacity(0.18) : Theme.border, lineWidth: 0.75))
-        .contentShape(Rectangle())
-        .onTapGesture { open(pane) }
-        .onHover { hovered = $0 }
-        .animation(reduceMotion ? nil : Motion.micro, value: hovered)
+        .frame(minHeight: 50)
     }
 }

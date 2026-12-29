@@ -43,6 +43,11 @@ if scripts/bundle-browser-extension.sh build/BrowserExtension; then
   ditto --norsrc --noextattr build/BrowserExtension "$APP/Contents/Resources/BrowserExtension"
   cp build/BrowserExtension.sha256 "$APP/Contents/Resources/BrowserExtension.sha256"
   (cd "$APP/Contents/Resources/BrowserExtension" && shasum -a 256 -c --quiet ../BrowserExtension.sha256)
+  if [[ -f build/BrowserExtension.xpi && -f build/BrowserExtension.xpi.sha256 ]]; then
+    cp build/BrowserExtension.xpi "$APP/Contents/Resources/BrowserExtension.xpi"
+    cp build/BrowserExtension.xpi.sha256 "$APP/Contents/Resources/BrowserExtension.xpi.sha256"
+    (cd "$APP/Contents/Resources" && shasum -a 256 -c --quiet BrowserExtension.xpi.sha256)
+  fi
   BROWSER_EXT=1
 else
   [[ $? -eq 3 ]] || exit 1
@@ -98,6 +103,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
   <key>BigMacAppGroup</key><string>G4XQRZC8R6.com.bigmac.app</string>
+  <key>BigMacChromeWebStoreID</key><string>${CHROME_WEBSTORE_ID:-}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>

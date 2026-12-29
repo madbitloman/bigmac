@@ -98,6 +98,7 @@ struct CardRows<Content: View>: View {
 
 /// Concentric usage ring.
 struct Ring: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let value: Double
     let color: Color
     let diameter: CGFloat
@@ -109,7 +110,7 @@ struct Ring: View {
             Circle().trim(from: 0, to: max(0.005, min(value, 1)))
                 .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.easeOut(duration: 0.4), value: value)
+                .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.85), value: value)
         }
         .frame(width: diameter - width, height: diameter - width)
     }
@@ -124,7 +125,8 @@ struct BigStat: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(label).font(.system(size: 13)).foregroundStyle(Theme.secondary)
-            Text(value).font(.system(size: style == .panel ? 23 : 28, weight: .semibold, design: .rounded)).foregroundStyle(color).monospacedDigit()
+            Text(value).font(.system(size: style == .panel ? 23 : 28, weight: .semibold, design: .rounded)).foregroundStyle(color)
+                .animatedDigits(value: value)
                 .lineLimit(1).fixedSize()
         }
         .frame(minWidth: 70, alignment: .leading)
@@ -133,6 +135,8 @@ struct BigStat: View {
 
 /// A count that filters what's below when clicked: dot and label over a large number.
 struct StatTile: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
     let label: String
     let count: Int
     let color: Color
@@ -146,16 +150,22 @@ struct StatTile: View {
                     Circle().fill(count > 0 ? color : Theme.tertiary).frame(width: 8, height: 8)
                     Text(label).font(.system(size: 13)).foregroundStyle(Theme.secondary).lineLimit(1)
                 }
-                Text("\(count)").font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit()
+                Text("\(count)").font(.system(size: 26, weight: .semibold, design: .rounded))
+                    .animatedDigits(value: count)
                     .foregroundStyle(count > 0 ? color : Theme.tertiary)
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(minWidth: 84, alignment: .leading)
-            .background(isOn ? color.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(isOn ? color.opacity(0.16) : hovered ? Theme.text.opacity(0.04) : .clear,
+                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(isOn ? color.opacity(0.5) : .clear))
+            .scaleEffect(hovered && !reduceMotion ? 1.015 : 1.0)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : Motion.micro, value: hovered)
+        .animation(reduceMotion ? nil : Motion.micro, value: isOn)
         .disabled(count == 0 && !isOn)
         .help(isOn ? "Show everything again" : "Show only \(label.lowercased())")
     }
@@ -204,6 +214,7 @@ struct Legend: View {
 
 /// Horizontal bar split into coloured parts; the rest of `total` stays as the track.
 struct StackedBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let parts: [(Double, Color)]
     let total: Double
     var height: CGFloat = 14
@@ -218,6 +229,7 @@ struct StackedBar: View {
             }
             .background(Theme.border)
             .clipShape(RoundedRectangle(cornerRadius: 4))
+            .animation(reduceMotion ? nil : Motion.gentle, value: parts.map(\.0))
         }
         .frame(height: height)
     }
@@ -225,6 +237,7 @@ struct StackedBar: View {
 
 /// Recent CPU load as thin bars, newest on the right.
 struct CPUBars: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let history: [Double]
 
     var body: some View {
@@ -241,6 +254,7 @@ struct CPUBars: View {
             }
             .frame(maxHeight: .infinity, alignment: .bottom)
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.border).frame(height: 1) }
+            .animation(reduceMotion ? nil : Motion.gentle, value: history)
         }
     }
 }

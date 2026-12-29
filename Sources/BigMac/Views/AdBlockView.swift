@@ -159,10 +159,15 @@ struct AdBlockView: View {
     }
 
     private var safari: some View {
-        Card("Safari", symbol: "safari", accessory: {
+        Card("Safari", accessory: {
             Button { model.openSafariExtensions() } label: { ActionLabel("Open Safari Extensions Settings", symbol: "gearshape") }
                 .buttonStyle(.ghost).disabled(!model.linkedToSafari)
         }) {
+            HStack(spacing: 10) {
+                BrowserGlyph(brand: .safari, size: 22)
+                Text("Native Safari extensions, controlled by the switches above.")
+                    .font(Theme.small).foregroundStyle(Theme.secondary)
+            }
             CardRows {
                 extensionRow(title: "BigMac Ad Blocker",
                              detail: "Ads, trackers, pop-up networks and cookie notices. \(model.ruleCount.formatted()) rules. It never sees your pages.",

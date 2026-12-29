@@ -3,9 +3,9 @@ import CryptoKit
 import Foundation
 
 /// The Chrome and Firefox extension inside BigMac.app (Contents/Resources/BrowserExtension, copied in by
-/// scripts/bundle-browser-extension.sh with a SHA-256 list beside it), and the browsers it can go into.
-/// Browsers only take an unpacked extension from a folder the user picks by hand, so BigMac copies it to a
-/// folder that stays put across app updates and shows it in Finder; the browser's own page does the rest.
+/// scripts/bundle-browser-extension.sh with a SHA-256 list beside it), optional signed Firefox XPI,
+/// optional Chrome Web Store ID (for 1-click install & macOS External Extension auto-prompt), and
+/// the browsers installed on this Mac.
 enum BrowserExtension {
     enum Engine: Sendable { case chromium, firefox }
 
@@ -15,19 +15,40 @@ enum BrowserExtension {
         let engine: Engine
         /// The browser's extensions page; only the browser itself can open it.
         let extensionsPage: String
+        /// Relative folder under ~/Library/Application Support for Chromium External Extensions JSON descriptors.
+        let externalExtensionsRelPath: String?
+
+        init(id: String, name: String, engine: Engine, extensionsPage: String, externalExtensionsRelPath: String? = nil) {
+            self.id = id
+            self.name = name
+            self.engine = engine
+            self.extensionsPage = extensionsPage
+            self.externalExtensionsRelPath = externalExtensionsRelPath
+        }
     }
 
     /// Browsers BigMac knows how to guide, by bundle identifier.
     static let knownBrowsers: [Browser] = [
-        Browser(id: "com.google.Chrome", name: "Google Chrome", engine: .chromium, extensionsPage: "chrome://extensions"),
-        Browser(id: "com.google.Chrome.canary", name: "Chrome Canary", engine: .chromium, extensionsPage: "chrome://extensions"),
-        Browser(id: "com.brave.Browser", name: "Brave", engine: .chromium, extensionsPage: "brave://extensions"),
-        Browser(id: "com.microsoft.edgemac", name: "Microsoft Edge", engine: .chromium, extensionsPage: "edge://extensions"),
-        Browser(id: "company.thebrowser.Browser", name: "Arc", engine: .chromium, extensionsPage: "arc://extensions"),
-        Browser(id: "org.mozilla.firefox", name: "Firefox", engine: .firefox, extensionsPage: "about:debugging#/runtime/this-firefox"),
+        Browser(id: "com.google.Chrome", name: "Google Chrome", engine: .chromium,
+                extensionsPage: "chrome://extensions", externalExtensionsRelPath: "Google/Chrome/External Extensions"),
+        Browser(id: "com.google.Chrome.canary", name: "Chrome Canary", engine: .chromium,
+                extensionsPage: "chrome://extensions", externalExtensionsRelPath: "Google/Chrome Canary/External Extensions"),
+        Browser(id: "com.brave.Browser", name: "Brave", engine: .chromium,
+                extensionsPage: "brave://extensions", externalExtensionsRelPath: "BraveSoftware/Brave-Browser/External Extensions"),
+        Browser(id: "com.microsoft.edgemac", name: "Microsoft Edge", engine: .chromium,
+                extensionsPage: "edge://extensions", externalExtensionsRelPath: "Microsoft Edge/External Extensions"),
+        Browser(id: "company.thebrowser.Browser", name: "Arc", engine: .chromium,
+                extensionsPage: "arc://extensions", externalExtensionsRelPath: "Arc/User Data/External Extensions"),
+        Browser(id: "com.vivaldi.Vivaldi", name: "Vivaldi", engine: .chromium,
+                extensionsPage: "vivaldi://extensions", externalExtensionsRelPath: "Vivaldi/External Extensions"),
+        Browser(id: "com.operasoftware.Opera", name: "Opera", engine: .chromium,
+                extensionsPage: "opera://extensions", externalExtensionsRelPath: nil),
+        Browser(id: "org.mozilla.firefox", name: "Firefox", engine: .firefox,
+                extensionsPage: "about:debugging#/runtime/this-firefox"),
         Browser(id: "org.mozilla.firefoxdeveloperedition", name: "Firefox Developer Edition", engine: .firefox,
                 extensionsPage: "about:debugging#/runtime/this-firefox"),
-        Browser(id: "org.mozilla.nightly", name: "Firefox Nightly", engine: .firefox, extensionsPage: "about:debugging#/runtime/this-firefox"),
+        Browser(id: "org.mozilla.nightly", name: "Firefox Nightly", engine: .firefox,
+                extensionsPage: "about:debugging#/runtime/this-firefox"),
     ]
 
     static func installedBrowsers() -> [Browser] {
@@ -41,6 +62,11 @@ enum BrowserExtension {
         let sums: URL
         let name: String
         let version: String
+    }
+
+    struct SignedFirefoxXPI: Sendable, Equatable {
+        let file: URL
+        let sums: URL
     }
 
     /// The copy inside the app, or build/BrowserExtension in a development run; nil when the app was built without it.
@@ -59,6 +85,117 @@ enum BrowserExtension {
                            version: manifest["version"] as? String ?? "")
         }
         return nil
+    }
+
+    /// Mozilla-signed Firefox .xpi bundled alongside the unpacked extension (when signed via AMO).
+    static func bundledFirefoxXPI(resources: URL? = Bundle.main.resourceURL) -> SignedFirefoxXPI? {
+        var candidates: [URL] = []
+        if let resources { candidates.append(resources) }
+        candidates.append(URL(filePath: FileManager.default.currentDirectoryPath).appending(path: "build"))
+        for base in candidates {
+            let xpi = base.appending(path: "BrowserExtension.xpi")
+            let sums = base.appending(path: "BrowserExtension.xpi.sha256")
+            guard FileManager.default.fileExists(atPath: xpi.path),
+                  FileManager.default.fileExists(atPath: sums.path) else { continue }
+            return SignedFirefoxXPI(file: xpi, sums: sums)
+        }
+        return nil
+    }
+
+    /// Verifies a signed Firefox .xpi against its companion SHA-256 file.
+    static func verifyXPI(_ signed: SignedFirefoxXPI) -> Bool {
+        guard let text = try? String(contentsOf: signed.sums, encoding: .utf8),
+              let entry = parseSums(text).first,
+              let data = try? Data(contentsOf: signed.file) else { return false }
+        let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return actual == entry.hash
+    }
+
+    /// Copies the verified signed `.xpi` into Application Support and opens it directly in Firefox for a permanent 1-click install.
+    @discardableResult
+    static func installFirefoxXPI(_ signed: SignedFirefoxXPI, in browser: Browser,
+                                  destination: URL = stableXPIFile) throws -> URL {
+        guard verifyXPI(signed) else {
+            throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey: "Signed Firefox add-on failed SHA-256 verification."])
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+        try fm.copyItem(at: signed.file, to: destination)
+        if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser.id) {
+            NSWorkspace.shared.open([destination], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        }
+        return destination
+    }
+
+    static var stableXPIFile: URL {
+        URL.applicationSupportDirectory.appending(path: "BigMac/BigMac-Firefox-Extension.xpi")
+    }
+
+    // MARK: Chrome Web Store 1-click & macOS External Extension registration
+
+    static let chromeUpdateURL = "https://clients2.google.com/service/update2/crx"
+
+    /// A Chrome Web Store extension ID is exactly 32 lowercase letters in a–p (base16 shifted by 'a').
+    static func isValidChromeExtensionID(_ id: String) -> Bool {
+        id.utf8.count == 32 && id.utf8.allSatisfy { $0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "p") }
+    }
+
+    /// Configured Chrome Web Store ID from Info.plist (`BigMacChromeWebStoreID`) or UserDefaults (`chromeWebStoreID`).
+    static func chromeWebStoreID(bundle: Bundle = .main, defaults: UserDefaults = .standard) -> String? {
+        let candidates = [
+            defaults.string(forKey: "chromeWebStoreID"),
+            bundle.object(forInfoDictionaryKey: "BigMacChromeWebStoreID") as? String,
+        ]
+        return candidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: isValidChromeExtensionID)
+    }
+
+    static func chromeWebStoreURL(id: String) -> URL? {
+        guard isValidChromeExtensionID(id) else { return nil }
+        return URL(string: "https://chromewebstore.google.com/detail/\(id)")
+    }
+
+    static func openChromeWebStore(id: String, in browser: Browser) {
+        guard let url = chromeWebStoreURL(id: id) else { return }
+        if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser.id) {
+            NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    static func externalExtensionDescriptorURL(for browser: Browser, id: String,
+                                               appSupport: URL = URL.applicationSupportDirectory) -> URL? {
+        guard browser.engine == .chromium,
+              let rel = browser.externalExtensionsRelPath,
+              isValidChromeExtensionID(id) else { return nil }
+        return appSupport.appending(path: rel).appending(path: "\(id).json")
+    }
+
+    static func isExternalExtensionRegistered(for browser: Browser, id: String,
+                                              appSupport: URL = URL.applicationSupportDirectory) -> Bool {
+        guard let url = externalExtensionDescriptorURL(for: browser, id: id, appSupport: appSupport) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    /// Registers a Chromium External Extensions JSON descriptor so the browser offers to enable the Store extension on next launch.
+    static func registerExternalExtension(for browser: Browser, id: String,
+                                          appSupport: URL = URL.applicationSupportDirectory) throws {
+        guard let url = externalExtensionDescriptorURL(for: browser, id: id, appSupport: appSupport) else {
+            throw CocoaError(.fileWriteInvalidFileName, userInfo: [NSLocalizedDescriptionKey: "Invalid Chrome Web Store ID or unsupported browser."])
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let payload = "{\"external_update_url\": \"\(chromeUpdateURL)\"}\n"
+        try Data(payload.utf8).write(to: url, options: .atomic)
+    }
+
+    static func unregisterExternalExtension(for browser: Browser, id: String,
+                                            appSupport: URL = URL.applicationSupportDirectory) throws {
+        guard let url = externalExtensionDescriptorURL(for: browser, id: id, appSupport: appSupport) else { return }
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
     }
 
     /// The SHA-256 list as (path, hash) pairs, from `shasum -a 256` output.

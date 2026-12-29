@@ -479,6 +479,29 @@ enum SelfTest {
         } else {
             print("  - skipped: no bundled copy (build with make-app.sh and the extension's source)")
         }
+        let validStoreID = "abcdefghijklmnopabcdefghijklmnop"
+        check(BrowserExtension.isValidChromeExtensionID(validStoreID)
+              && !BrowserExtension.isValidChromeExtensionID("short")
+              && !BrowserExtension.isValidChromeExtensionID("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")
+              && !BrowserExtension.isValidChromeExtensionID("../abcdefghijklmnopabcdefghijklm"),
+              "Chrome Web Store ID validator accepts 32-char a–p IDs and rejects traversal/invalid IDs")
+        let chrome = BrowserExtension.knownBrowsers.first { $0.id == "com.google.Chrome" }!
+        let extSupport = dir.appending(path: "ext-support")
+        try? BrowserExtension.registerExternalExtension(for: chrome, id: validStoreID, appSupport: extSupport)
+        let registered = BrowserExtension.isExternalExtensionRegistered(for: chrome, id: validStoreID, appSupport: extSupport)
+        try? BrowserExtension.unregisterExternalExtension(for: chrome, id: validStoreID, appSupport: extSupport)
+        let unregistered = !BrowserExtension.isExternalExtensionRegistered(for: chrome, id: validStoreID, appSupport: extSupport)
+        check(registered && unregistered, "Chromium External Extensions JSON registers and unregisters cleanly")
+        let fakeXPI = dir.appending(path: "signed.xpi")
+        let fakeXPISums = dir.appending(path: "signed.xpi.sha256")
+        let xpiData = Data("PK\u{03}\u{04}firefox-signed-test".utf8)
+        try? xpiData.write(to: fakeXPI)
+        let xpiHash = SHA256.hash(data: xpiData).map { String(format: "%02x", $0) }.joined()
+        try? "\(xpiHash)  BrowserExtension.xpi\n".write(to: fakeXPISums, atomically: true, encoding: .utf8)
+        let signedXPI = BrowserExtension.SignedFirefoxXPI(file: fakeXPI, sums: fakeXPISums)
+        check(BrowserExtension.verifyXPI(signedXPI), "signed Firefox .xpi SHA-256 verification succeeds on matching file")
+        try? Data("tampered".utf8).write(to: fakeXPI)
+        check(!BrowserExtension.verifyXPI(signedXPI), "signed Firefox .xpi verification rejects tampered file")
 
         let names = HostsBlocker.names(allowed: ["doubleclick.net"])
         check(names.count > 70_000, "system-wide list has \(names.count) servers")

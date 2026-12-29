@@ -115,14 +115,13 @@ struct MenuBarPanel: View {
     private func row(_ pane: Pane, _ summary: (String, Color), busy: Bool,
                      action: String, perform: @escaping () -> Void) -> some View {
         Row {
-            Image(systemName: pane.symbol).font(.system(size: 16)).foregroundStyle(pane.tint)
-                .frame(width: 22)
+            PaneIconBadge(pane: pane, size: 24, active: busy)
             VStack(alignment: .leading, spacing: 2) {
                 Text(pane == .adBlock ? "Ad Blocking" : pane.rawValue).font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.text)
                 Text(summary.0).font(Font.system(size: 13)).foregroundStyle(summary.1).lineLimit(1)
             }
             Spacer(minLength: 8)
-            if busy { ProgressView().controlSize(.small) } else { Button(action: perform) { ActionLabel(action) }.buttonStyle(.ghost) }
+            if busy { ScanSweepBadge(tint: pane.tint, size: 15) } else { Button(action: perform) { ActionLabel(action) }.buttonStyle(.ghost) }
         }
         .frame(height: 44)
         .contentShape(Rectangle())

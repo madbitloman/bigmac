@@ -62,9 +62,15 @@ final class AdBlockModel {
 
     /// The Chrome and Firefox extension inside the app; nil when BigMac was built without it.
     let browserExtension = BrowserExtension.bundled()
+    /// Mozilla-signed Firefox .xpi inside the app, if built with AMO signing credentials.
+    let signedFirefoxXPI = BrowserExtension.bundledFirefoxXPI()
+    /// Configured Chrome Web Store extension ID, if published and embedded.
+    let chromeWebStoreID = BrowserExtension.chromeWebStoreID()
     /// Browsers on this Mac that can take it, by bundle identifier.
     var browsers: [BrowserExtension.Browser] = []
-    /// What the last "Show extension in Finder" did.
+    /// Chromium browsers currently registered for External Extension auto-prompt.
+    var registeredExternalBrowsers: Set<String> = []
+    /// What the last browser extension action did.
     var browserExtensionNote: String?
 
     /// `store` is for tests; the app uses the shared app group, or its own defaults in a debug run.
@@ -206,6 +212,7 @@ final class AdBlockModel {
             blockedPopups = store.blockedPopups
         }
         browsers = BrowserExtension.installedBrowsers()
+        refreshExternalRegistrations()
         await refreshHosts()
     }
 
@@ -274,6 +281,44 @@ final class AdBlockModel {
 
     func openExtensionsPage(of browser: BrowserExtension.Browser) {
         BrowserExtension.openExtensionsPage(of: browser)
+    }
+
+    func installSignedFirefoxXPI(in browser: BrowserExtension.Browser) {
+        guard let signed = signedFirefoxXPI else { return }
+        do {
+            _ = try BrowserExtension.installFirefoxXPI(signed, in: browser)
+            browserExtensionNote = "Opened the signed add-on in \(browser.name). Click Add in Firefox to install it permanently."
+        } catch {
+            message = "Couldn't open the signed Firefox add-on: \(error.localizedDescription)"
+        }
+    }
+
+    func openChromeWebStore(in browser: BrowserExtension.Browser) {
+        guard let id = chromeWebStoreID else { return }
+        BrowserExtension.openChromeWebStore(id: id, in: browser)
+    }
+
+    func toggleExternalRegistration(for browser: BrowserExtension.Browser) {
+        guard let id = chromeWebStoreID else { return }
+        do {
+            if registeredExternalBrowsers.contains(browser.id) {
+                try BrowserExtension.unregisterExternalExtension(for: browser, id: id)
+                browserExtensionNote = "Removed auto-install entry for \(browser.name)."
+            } else {
+                try BrowserExtension.registerExternalExtension(for: browser, id: id)
+                browserExtensionNote = "Registered auto-install for \(browser.name). Restart \(browser.name) and approve the extension prompt."
+            }
+            refreshExternalRegistrations()
+        } catch {
+            message = "Couldn't update \(browser.name) external extension registration: \(error.localizedDescription)"
+        }
+    }
+
+    private func refreshExternalRegistrations() {
+        guard let id = chromeWebStoreID else { registeredExternalBrowsers = []; return }
+        registeredExternalBrowsers = Set(browsers.filter {
+            BrowserExtension.isExternalExtensionRegistered(for: $0, id: id)
+        }.map(\.id))
     }
 
     // MARK: System-wide

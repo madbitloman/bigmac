@@ -155,6 +155,9 @@ struct NetworkView: View {
             }
         } content: {
             HStack(spacing: 24) {
+                ShieldPulseIcon(symbol: fwOn && stealthOn ? "checkmark.shield.fill" : "shield.lefthalf.filled",
+                                tint: fwOn && stealthOn ? Theme.green : Theme.orange,
+                                size: 20, active: model.running || p.scrubEnabled)
                 Fact("App Firewall", p.firewallEnabled == nil ? "Unknown" : fwOn ? "On" : "Off")
                 Fact("Stealth Mode", p.stealthMode == nil ? "Unknown" : stealthOn ? "On (drops scans)" : "Off")
                 Fact("Packet Scrub (pf)", p.scrubEnabled ? "Active" : "Off")
@@ -337,8 +340,9 @@ struct NetworkView: View {
                         .font(Theme.mono).lineLimit(1).truncationMode(.middle).frame(width: 215, alignment: .leading)
                     Text(group.signer.label).font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(2)
                         .frame(width: 155, alignment: .leading)
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.secondary).frame(width: 10)
+                        .rotationEffect(.degrees(open ? 90 : 0))
                 }
             }
             .buttonStyle(.plain)
@@ -359,7 +363,9 @@ struct NetworkView: View {
         let endpointPrimary = row.connection.isListening ? row.connection.local : (row.hostname ?? row.connection.remote)
         return VStack(alignment: .leading, spacing: 0) {
             Button {
-                if open { expanded.remove(row.id) } else { expanded.insert(row.id) }
+                withAnimation(Motion.snappy) {
+                    if open { expanded.remove(row.id) } else { expanded.insert(row.id) }
+                }
             } label: {
                 Row(selected: open) {
                     Pill(text: row.level.label, tint: Theme.risk(row.level)).frame(width: 96, alignment: .leading)
@@ -390,8 +396,9 @@ struct NetworkView: View {
                     .help(row.connection.isListening ? row.connection.local : "\(row.hostname ?? "") \(row.connection.remote)".trimmed)
                     Text(row.signer.label).font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(2)
                         .frame(width: 155, alignment: .leading).help(row.signer.label)
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.secondary).frame(width: 10)
+                        .rotationEffect(.degrees(open ? 90 : 0))
                 }
             }
             .buttonStyle(.plain)

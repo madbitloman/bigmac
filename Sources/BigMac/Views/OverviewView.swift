@@ -99,9 +99,12 @@ struct OverviewView: View {
         let highAudit = audit.report.observations.filter { !audit.isDismissed($0) && audit.severity($0) == .high }.count
         return Card(nil) {
             HStack(spacing: 14) {
-                Image(systemName: highAudit > 0 ? "exclamationmark.shield.fill" : (fwOn && stealthOn ? "checkmark.shield.fill" : "shield.lefthalf.filled"))
-                    .font(.system(size: 18))
-                    .foregroundStyle(highAudit > 0 ? Theme.red : (fwOn && stealthOn ? Theme.green : Theme.orange))
+                ShieldPulseIcon(
+                    symbol: highAudit > 0 ? "exclamationmark.shield.fill" : (fwOn && stealthOn ? "checkmark.shield.fill" : "shield.lefthalf.filled"),
+                    tint: highAudit > 0 ? Theme.red : (fwOn && stealthOn ? Theme.green : Theme.orange),
+                    size: 19,
+                    active: highAudit > 0 || network.running || scanning
+                )
                 VStack(alignment: .leading, spacing: 2) {
                     Text(highAudit > 0 ? "\(highAudit) high-risk audit finding\(highAudit == 1 ? " needs" : "s need") review"
                          : fwOn && stealthOn ? "Mac protection active"
@@ -211,6 +214,7 @@ private struct OverviewHeader: View {
 
 /// One tool on the Overview: its headline number, a grey line of detail, and its main action.
 private struct ToolCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
     let pane: Pane
     let open: (Pane) -> Void
@@ -223,9 +227,10 @@ private struct ToolCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Image(systemName: pane.symbol).foregroundStyle(pane.tint)
+            HStack(spacing: 9) {
+                PaneIconBadge(pane: pane, size: 24, active: hovered || busy)
                 Text(pane.rawValue).font(.system(size: 15, weight: .semibold))
+                if busy { ScanSweepBadge(tint: pane.tint, size: 13) }
                 Spacer(minLength: 4)
                 Button { open(pane) } label: { Label("Open", systemImage: "chevron.right").font(Theme.small) }
                     .buttonStyle(.plain).foregroundStyle(Theme.secondary)
@@ -233,7 +238,7 @@ private struct ToolCard: View {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(value).font(.system(size: 20, weight: .semibold, design: .rounded)).foregroundStyle(color)
-                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                        .animatedDigits(value: value).lineLimit(1).minimumScaleFactor(0.7)
                     Text(detail).font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(1).help(detail)
                 }
                 Spacer(minLength: 8)
@@ -243,11 +248,12 @@ private struct ToolCard: View {
             }
         }
         .padding(13)
-        .background(hovered ? Theme.text.opacity(0.04) : Theme.card, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.border.opacity(0.65)))
+        .background(hovered ? Theme.text.opacity(0.04) : Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(hovered ? pane.tint.opacity(0.35) : Theme.border.opacity(0.65)))
+        .scaleEffect(hovered && !reduceMotion ? 1.006 : 1.0)
         .contentShape(Rectangle())
         .onTapGesture { open(pane) }
         .onHover { hovered = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovered)
+        .animation(reduceMotion ? nil : Motion.micro, value: hovered)
     }
 }

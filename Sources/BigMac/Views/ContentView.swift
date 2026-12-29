@@ -124,11 +124,16 @@ private struct Sidebar: View {
     }
 
     private func item(_ p: Pane) -> some View {
-        HStack(spacing: 9) {
-            Image(systemName: p.symbol).symbolRenderingMode(.hierarchical)
-                .foregroundStyle(p.tint).frame(width: 20)
+        HStack(spacing: 10) {
+            PaneIconBadge(pane: p, size: 22, active: pane == p)
             Text(p.shortTitle)
-            if scanning(p) { Spacer(minLength: 0); ProgressView().controlSize(.mini).accessibilityLabel("Scanning") }
+            if scanning(p) {
+                Spacer(minLength: 0)
+                ScanSweepBadge(tint: p.tint, size: 13).accessibilityLabel("Scanning")
+            } else if p == .network && network.running {
+                Spacer(minLength: 0)
+                LiveDot(color: Theme.green, active: true).accessibilityLabel("Watching live")
+            }
         }
             .font(.body)
             .badge(badge(p))

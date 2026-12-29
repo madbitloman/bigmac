@@ -181,7 +181,7 @@ struct PaneView<Actions: View, Content: View>: View {
                     Text(status.isEmpty ? " " : status).font(.system(size: 14)).foregroundStyle(Theme.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 16)
-                if busy { ProgressView().controlSize(.small) }
+                if busy { ScanSweepBadge(tint: Theme.accent, size: 16) }
                 HStack(spacing: 8) { actions }
             }
             .padding(.horizontal, Theme.gutter).padding(.top, 6).padding(.bottom, 18)

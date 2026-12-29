@@ -1,35 +1,29 @@
 import SwiftUI
 
-/// Tinted macOS System Settings-style icon tile for sidebar items, Overview cards, and section headers.
+/// Restrained monochrome icon tile for Overview cards and Menu Bar rows — matches BigMac's matte black-and-white icon.
 struct PaneIconBadge: View {
     let pane: Pane
     var size: CGFloat = 24
     var active: Bool = false
 
-    private var gradient: LinearGradient {
-        LinearGradient(colors: [pane.tint.opacity(0.95), pane.tint.opacity(0.72)],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                .fill(gradient)
+                .fill(active ? Theme.text.opacity(0.12) : Theme.text.opacity(0.055))
                 .overlay(
                     RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                        .strokeBorder(.white.opacity(0.22), lineWidth: 0.75)
+                        .strokeBorder(Theme.border.opacity(active ? 0.9 : 0.6), lineWidth: 0.75)
                 )
             Image(systemName: pane.symbol)
-                .font(.system(size: size * 0.52, weight: .semibold))
-                .foregroundStyle(.white)
+                .font(.system(size: size * 0.50, weight: .medium))
+                .foregroundStyle(active ? Theme.text : Theme.secondary)
                 .symbolRenderingMode(.hierarchical)
         }
         .frame(width: size, height: size)
-        .shadow(color: pane.tint.opacity(active ? 0.35 : 0.14), radius: active ? 4 : 2, y: 1)
     }
 }
 
-/// Crisp vector glyph badges for each supported browser in the Ad & Pop-up Blocking pane.
+/// Minimal monochrome vector glyphs for browsers — cohesive with BigMac's quiet neutral chrome.
 struct BrowserGlyph: View {
     enum Brand {
         case safari, chrome, brave, edge, arc, vivaldi, opera, firefox
@@ -47,35 +41,9 @@ struct BrowserGlyph: View {
             }
         }
 
-        var tint: Color {
-            switch self {
-            case .safari: Color(light: 0x0A84FF, dark: 0x389BFF)
-            case .chrome: Color(light: 0x1A73E8, dark: 0x4E94F7)
-            case .brave: Color(light: 0xE64A19, dark: 0xFF6B3D)
-            case .edge: Color(light: 0x0078D4, dark: 0x2FA1F6)
-            case .arc: Color(light: 0x5B5FC7, dark: 0x8186F5)
-            case .vivaldi: Color(light: 0xD93025, dark: 0xF25C54)
-            case .opera: Color(light: 0xCC0F16, dark: 0xFF3842)
-            case .firefox: Color(light: 0xE66000, dark: 0xFF8126)
-            }
-        }
-
-        var secondaryTint: Color {
-            switch self {
-            case .safari: Color(light: 0x34C759, dark: 0x5AD87E)
-            case .chrome: Color(light: 0x34A853, dark: 0x57C673)
-            case .brave: Color(light: 0xF57C00, dark: 0xFFA23A)
-            case .edge: Color(light: 0x00B294, dark: 0x38D4B7)
-            case .arc: Color(light: 0xEC4899, dark: 0xF472B6)
-            case .vivaldi: Color(light: 0xEF4444, dark: 0xF87171)
-            case .opera: Color(light: 0x991B1B, dark: 0xEF4444)
-            case .firefox: Color(light: 0x9333EA, dark: 0xB86BFF)
-            }
-        }
-
         var monogram: String {
             switch self {
-            case .safari: "safari"
+            case .safari: "S"
             case .chrome: "C"
             case .brave: "B"
             case .edge: "E"
@@ -88,26 +56,25 @@ struct BrowserGlyph: View {
     }
 
     let brand: Brand
-    var size: CGFloat = 22
+    var size: CGFloat = 20
 
-    init(brand: Brand, size: CGFloat = 22) {
+    init(brand: Brand, size: CGFloat = 20) {
         self.brand = brand
         self.size = size
     }
 
-    init(bundleID: String, size: CGFloat = 22) {
+    init(bundleID: String, size: CGFloat = 20) {
         self.brand = Brand(bundleID: bundleID)
         self.size = size
     }
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                .fill(LinearGradient(colors: [brand.tint, brand.secondaryTint],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                .fill(Theme.text.opacity(0.06))
                 .overlay(
-                    RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                        .strokeBorder(.white.opacity(0.22), lineWidth: 0.75)
+                    RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                        .strokeBorder(Theme.border.opacity(0.7), lineWidth: 0.75)
                 )
             glyph
         }
@@ -118,37 +85,36 @@ struct BrowserGlyph: View {
     private var glyph: some View {
         switch brand {
         case .safari:
-            Image(systemName: "safari.fill")
-                .font(.system(size: size * 0.58, weight: .semibold))
-                .foregroundStyle(.white)
+            Image(systemName: "safari")
+                .font(.system(size: size * 0.56, weight: .medium))
+                .foregroundStyle(Theme.text.opacity(0.85))
         case .chrome:
-            // Stylized aperture ring
             ZStack {
-                Circle().strokeBorder(.white.opacity(0.92), lineWidth: size * 0.13)
-                    .frame(width: size * 0.58, height: size * 0.58)
-                Circle().fill(.white)
-                    .frame(width: size * 0.22, height: size * 0.22)
+                Circle().strokeBorder(Theme.text.opacity(0.8), lineWidth: size * 0.11)
+                    .frame(width: size * 0.56, height: size * 0.56)
+                Circle().fill(Theme.text.opacity(0.85))
+                    .frame(width: size * 0.20, height: size * 0.20)
             }
         case .firefox:
-            Image(systemName: "flame.fill")
-                .font(.system(size: size * 0.54, weight: .semibold))
-                .foregroundStyle(.white)
+            Image(systemName: "flame")
+                .font(.system(size: size * 0.52, weight: .medium))
+                .foregroundStyle(Theme.text.opacity(0.85))
         case .brave:
-            Image(systemName: "shield.fill")
-                .font(.system(size: size * 0.54, weight: .semibold))
-                .foregroundStyle(.white)
+            Image(systemName: "shield")
+                .font(.system(size: size * 0.52, weight: .medium))
+                .foregroundStyle(Theme.text.opacity(0.85))
         case .edge:
             Image(systemName: "wind")
-                .font(.system(size: size * 0.52, weight: .bold))
-                .foregroundStyle(.white)
+                .font(.system(size: size * 0.50, weight: .medium))
+                .foregroundStyle(Theme.text.opacity(0.85))
         case .arc:
-            Image(systemName: "rainbow")
-                .font(.system(size: size * 0.52, weight: .semibold))
-                .foregroundStyle(.white)
+            Image(systemName: "circle.tophalf.filled")
+                .font(.system(size: size * 0.52, weight: .medium))
+                .foregroundStyle(Theme.text.opacity(0.85))
         case .vivaldi, .opera:
             Text(brand.monogram)
-                .font(.system(size: size * 0.54, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
+                .font(.system(size: size * 0.52, weight: .semibold, design: .rounded))
+                .foregroundStyle(Theme.text.opacity(0.85))
         }
     }
 }

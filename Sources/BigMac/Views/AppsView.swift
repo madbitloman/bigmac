@@ -152,7 +152,9 @@ struct AppsView: View {
     }
 
     private func toggle(_ app: AppInfo) {
-        if expanded.contains(app.url) { expanded.remove(app.url) } else { expanded.insert(app.url) }
+        withAnimation(Motion.disclosure) {
+            if expanded.contains(app.url) { expanded.remove(app.url) } else { expanded.insert(app.url) }
+        }
     }
 
     private var visible: [AppInfo] {

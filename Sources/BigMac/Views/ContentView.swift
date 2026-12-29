@@ -79,15 +79,20 @@ struct ContentView: View {
             Sidebar(pane: $navigation.selectedPane)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
         } detail: {
-            switch navigation.selectedPane ?? .overview {
-            case .overview: OverviewView { navigation.selectedPane = $0 }
-            case .clean: CleanView()
-            case .duplicates: DuplicatesView()
-            case .apps: AppsView()
-            case .adBlock: AdBlockView()
-            case .network: NetworkView()
-            case .audit: AuditView()
+            Group {
+                switch navigation.selectedPane ?? .overview {
+                case .overview: OverviewView { navigation.selectedPane = $0 }
+                case .clean: CleanView()
+                case .duplicates: DuplicatesView()
+                case .apps: AppsView()
+                case .adBlock: AdBlockView()
+                case .network: NetworkView()
+                case .audit: AuditView()
+                }
             }
+            .id(navigation.selectedPane ?? .overview)
+            .transition(.opacity)
+            .animation(Motion.micro, value: navigation.selectedPane)
         }
         .focusedSceneValue(\.pane, $navigation.selectedPane)
         .onAppear { if initial != .overview { navigation.selectedPane = initial } }
@@ -124,18 +129,23 @@ private struct Sidebar: View {
     }
 
     private func item(_ p: Pane) -> some View {
-        HStack(spacing: 10) {
-            PaneIconBadge(pane: p, size: 22, active: pane == p)
+        let active = pane == p
+        return HStack(spacing: 9) {
+            Image(systemName: p.symbol)
+                .font(.system(size: 13.5, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? Theme.text : Theme.secondary)
+                .frame(width: 18)
             Text(p.shortTitle)
+                .fontWeight(active ? .medium : .regular)
             if scanning(p) {
                 Spacer(minLength: 0)
-                ScanSweepBadge(tint: p.tint, size: 13).accessibilityLabel("Scanning")
+                ScanSweepBadge(tint: Theme.secondary, size: 12).accessibilityLabel("Scanning")
             } else if p == .network && network.running {
                 Spacer(minLength: 0)
                 LiveDot(color: Theme.green, active: true).accessibilityLabel("Watching live")
             }
         }
-            .font(.body)
+            .font(.system(size: 13.5))
             .badge(badge(p))
             .tag(p)
     }

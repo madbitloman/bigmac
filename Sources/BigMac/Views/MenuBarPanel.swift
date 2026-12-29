@@ -121,7 +121,7 @@ struct MenuBarPanel: View {
                 Text(summary.0).font(Font.system(size: 13)).foregroundStyle(summary.1).lineLimit(1)
             }
             Spacer(minLength: 8)
-            if busy { ScanSweepBadge(tint: pane.tint, size: 15) } else { Button(action: perform) { ActionLabel(action) }.buttonStyle(.ghost) }
+            if busy { ScanSweepBadge(tint: Theme.secondary, size: 14) } else { Button(action: perform) { ActionLabel(action) }.buttonStyle(.ghost) }
         }
         .frame(height: 44)
         .contentShape(Rectangle())

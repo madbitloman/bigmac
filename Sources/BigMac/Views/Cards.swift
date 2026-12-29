@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The card language shared by the main window and the menu bar panel: rounded tiles with a bold title,
-/// rings and bars, coloured dot legends, and a grey label over each value.
+/// The card language shared by the main window and the menu bar panel: quiet matte tiles,
+/// editorial desaturated charts, crisp hairline borders, and monospaced figures.
 
 enum CardStyle { case window, panel }
 
@@ -14,22 +14,30 @@ extension EnvironmentValues {
     }
 }
 
-/// Chart colours: magenta CPU, orange RAM, teal SSD; the memory split follows Activity Monitor's.
+/// Restrained, harmonious architectural chart tones — zero neon rainbow collisions.
 enum Palette {
-    static let cpu = Color(light: 0xB43FC0, dark: 0xD45FD8)
-    static let ram = Color(light: 0xD98A1F, dark: 0xF0AE48)
-    static let ssd = Color(light: 0x2BA597, dark: 0x5ED8C7)
-    static let user = Color(light: 0x2F7FE0, dark: 0x3E8EF7)
-    static let system = Color(light: 0xD9443F, dark: 0xE46B5A)
+    static let cpu = Color(light: 0x5B6682, dark: 0x8F9BB8)
+    static let ram = Color(light: 0xA6834E, dark: 0xC9A773)
+    static let ssd = Color(light: 0x3F7F78, dark: 0x6BAFA7)
+    static let user = Color(light: 0x456B96, dark: 0x769BC7)
+    static let system = Color(light: 0xA85757, dark: 0xC97979)
     static let wired = system
     static let app = ram
     static let compressed = cpu
     static let cache = user
-    static let free = Color(light: 0x2F9E4A, dark: 0x5BC55A)
-    /// Category colours for split bars (Clean, Overview), in order.
-    static let series: [Color] = [user, ram, cpu, ssd, system, free,
-                                  Color(light: 0x6E6AD8, dark: 0x8E8AF0), Color(light: 0xA07A50, dark: 0xC49A6C),
-                                  Color(light: 0x8A8A8E, dark: 0x98989D)]
+    static let free = Color(light: 0x2D8656, dark: 0x5CB585)
+    /// Desaturated mineral-slate progression for multi-category stacked bars (Smart Clean).
+    static let series: [Color] = [
+        Color(light: 0x476C96, dark: 0x6C93BD),  // steel blue
+        Color(light: 0x626C8A, dark: 0x8893B2),  // slate indigo
+        Color(light: 0x3F827A, dark: 0x62A69E),  // sea-slate
+        Color(light: 0x4E8264, dark: 0x6FA384),  // muted sage
+        Color(light: 0xA38452, dark: 0xC2A370),  // warm sand
+        Color(light: 0x9E6B5E, dark: 0xBA8678),  // muted terracotta
+        Color(light: 0x786A8C, dark: 0x998AAE),  // dusty plum
+        Color(light: 0x7D7971, dark: 0x9A968E),  // warm pewter
+        Color(light: 0x5A5E66, dark: 0x6E737D),  // graphite mist
+    ]
 }
 
 /// A titled tile. `trailing` is grey text at the right of the title; `accessory` holds small header actions.
@@ -56,26 +64,26 @@ struct Card<Accessory: View, Content: View>: View {
         VStack(alignment: .leading, spacing: panel ? 10 : 14) {
             if let title {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if let symbol { Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(Theme.secondary) }
-                    Text(title).font(.system(size: panel ? 16 : 19, weight: .bold)).foregroundStyle(Theme.text)
+                    if let symbol { Image(systemName: symbol).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.secondary) }
+                    Text(title).font(.system(size: panel ? 15 : 17, weight: .semibold)).foregroundStyle(Theme.text)
                     Spacer(minLength: 8)
-                    if let trailing { Text(trailing).font(.system(size: 13)).foregroundStyle(Theme.secondary).lineLimit(1) }
+                    if let trailing { Text(trailing).font(.system(size: 12.5)).foregroundStyle(Theme.secondary).lineLimit(1) }
                     accessory
                 }
             }
             content
         }
-        .padding(panel ? 14 : 20)
+        .padding(panel ? 14 : 18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
             if panel {
-                // Translucent over the menu bar window's own material, like Control Center.
-                shape.fill(.quaternary.opacity(0.55))
+                shape.fill(.quaternary.opacity(0.5))
+                    .overlay(shape.strokeBorder(Theme.border.opacity(0.6), lineWidth: 0.75))
             } else {
                 shape.fill(Theme.card)
-                    .shadow(color: .black.opacity(colorScheme == .light ? 0.04 : 0), radius: 6, y: 2)
-                    .overlay(shape.strokeBorder(Theme.border.opacity(0.65)))
+                    .shadow(color: .black.opacity(colorScheme == .light ? 0.035 : 0), radius: 5, y: 1.5)
+                    .overlay(shape.strokeBorder(Theme.border, lineWidth: 0.75))
             }
         }
     }
@@ -96,7 +104,7 @@ struct CardRows<Content: View>: View {
     }
 }
 
-/// Concentric usage ring.
+/// Concentric usage ring with smooth spring updates.
 struct Ring: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let value: Double
@@ -106,26 +114,26 @@ struct Ring: View {
 
     var body: some View {
         ZStack {
-            Circle().stroke(Theme.border, lineWidth: width)
+            Circle().stroke(Theme.border.opacity(0.85), lineWidth: width)
             Circle().trim(from: 0, to: max(0.005, min(value, 1)))
                 .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.85), value: value)
+                .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.90), value: value)
         }
         .frame(width: diameter - width, height: diameter - width)
     }
 }
 
-/// Grey label over a large coloured number.
+/// Quiet label over a crisp animated figure.
 struct BigStat: View {
     @Environment(\.cardStyle) private var style
     let label: String, value: String, color: Color
     init(_ label: String, _ value: String, _ color: Color) { (self.label, self.value, self.color) = (label, value, color) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(label).font(.system(size: 13)).foregroundStyle(Theme.secondary)
-            Text(value).font(.system(size: style == .panel ? 23 : 28, weight: .semibold, design: .rounded)).foregroundStyle(color)
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label).font(.system(size: 12.5)).foregroundStyle(Theme.secondary)
+            Text(value).font(.system(size: style == .panel ? 22 : 26, weight: .semibold, design: .rounded)).foregroundStyle(color)
                 .animatedDigits(value: value)
                 .lineLimit(1).fixedSize()
         }
@@ -133,7 +141,7 @@ struct BigStat: View {
     }
 }
 
-/// A count that filters what's below when clicked: dot and label over a large number.
+/// A count that filters what's below when clicked: quiet hairline elevation on hover/active.
 struct StatTile: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
@@ -145,21 +153,21 @@ struct StatTile: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
-                    Circle().fill(count > 0 ? color : Theme.tertiary).frame(width: 8, height: 8)
-                    Text(label).font(.system(size: 13)).foregroundStyle(Theme.secondary).lineLimit(1)
+                    Circle().fill(count > 0 ? color : Theme.tertiary).frame(width: 7, height: 7)
+                    Text(label).font(.system(size: 12.5)).foregroundStyle(Theme.secondary).lineLimit(1)
                 }
-                Text("\(count)").font(.system(size: 26, weight: .semibold, design: .rounded))
+                Text("\(count)").font(.system(size: 24, weight: .semibold, design: .rounded))
                     .animatedDigits(value: count)
                     .foregroundStyle(count > 0 ? color : Theme.tertiary)
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
-            .frame(minWidth: 84, alignment: .leading)
-            .background(isOn ? color.opacity(0.16) : hovered ? Theme.text.opacity(0.04) : .clear,
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(isOn ? color.opacity(0.5) : .clear))
-            .scaleEffect(hovered && !reduceMotion ? 1.015 : 1.0)
+            .frame(minWidth: 82, alignment: .leading)
+            .background(isOn ? color.opacity(0.11) : hovered ? Theme.text.opacity(0.04) : .clear,
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isOn ? color.opacity(0.35) : hovered ? Theme.border : .clear, lineWidth: 0.75))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -178,8 +186,8 @@ struct Fact: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.system(size: 13)).foregroundStyle(Theme.secondary)
-            Text(value).font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.text).monospacedDigit().lineLimit(1)
+            Text(label).font(.system(size: 12.5)).foregroundStyle(Theme.secondary)
+            Text(value).font(.system(size: 14.5, weight: .medium)).foregroundStyle(Theme.text).monospacedDigit().lineLimit(1)
         }
     }
 }
@@ -194,48 +202,53 @@ struct Legend: View {
 
     var body: some View {
         if stacked {
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) { dot; Text(label).font(.system(size: 13)).foregroundStyle(Theme.secondary) }
-                Text(value).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text).monospacedDigit().padding(.leading, 14)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) { dot; Text(label).font(.system(size: 12.5)).foregroundStyle(Theme.secondary) }
+                Text(value).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.text).monospacedDigit().padding(.leading, 14)
             }
             .lineLimit(1)
         } else {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 dot
-                Text(label).font(.system(size: 13)).foregroundStyle(Theme.secondary)
-                Text(value).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text).monospacedDigit()
+                Text(label).font(.system(size: 12.5)).foregroundStyle(Theme.secondary)
+                Text(value).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.text).monospacedDigit()
             }
             .lineLimit(1)
         }
     }
 
-    private var dot: some View { Circle().fill(color).frame(width: 9, height: 9) }
+    private var dot: some View { Circle().fill(color).frame(width: 8, height: 8) }
 }
 
-/// Horizontal bar split into coloured parts; the rest of `total` stays as the track.
+/// Architectural horizontal bar with clean hairline segment gaps and smooth animated widths.
 struct StackedBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let parts: [(Double, Color)]
     let total: Double
-    var height: CGFloat = 14
+    var height: CGFloat = 10
 
     var body: some View {
+        let nonZero = parts.filter { $0.0 > 0 }
         GeometryReader { geo in
-            HStack(spacing: 0) {
-                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
-                    Rectangle().fill(part.1).frame(width: total > 0 ? geo.size.width * part.0 / total : 0)
+            let gap: CGFloat = nonZero.count > 1 ? 1.5 : 0
+            let usable = max(0, geo.size.width - gap * CGFloat(max(0, nonZero.count - 1)))
+            HStack(spacing: gap) {
+                ForEach(Array(nonZero.enumerated()), id: \.offset) { _, part in
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .fill(part.1)
+                        .frame(width: total > 0 ? max(2, usable * part.0 / total) : 0)
                 }
                 Spacer(minLength: 0)
             }
-            .background(Theme.border)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .background(Theme.text.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             .animation(reduceMotion ? nil : Motion.gentle, value: parts.map(\.0))
         }
         .frame(height: height)
     }
 }
 
-/// Recent CPU load as thin bars, newest on the right.
+/// Recent CPU load as crisp thin bars, newest on the right.
 struct CPUBars: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let history: [Double]
@@ -247,13 +260,13 @@ struct CPUBars: View {
             HStack(alignment: .bottom, spacing: 0) {
                 Spacer(minLength: 0)
                 ForEach(Array(history.enumerated()), id: \.offset) { _, v in
-                    RoundedRectangle(cornerRadius: 1).fill(Palette.user)
-                        .frame(width: max(1, width - 2), height: max(1, geo.size.height * min(v, 1)))
+                    RoundedRectangle(cornerRadius: 1.5).fill(Palette.user)
+                        .frame(width: max(1.5, width - 2.5), height: max(1.5, geo.size.height * min(v, 1)))
                         .frame(width: width)
                 }
             }
             .frame(maxHeight: .infinity, alignment: .bottom)
-            .overlay(alignment: .bottom) { Rectangle().fill(Theme.border).frame(height: 1) }
+            .overlay(alignment: .bottom) { Rectangle().fill(Theme.border).frame(height: 0.75) }
             .animation(reduceMotion ? nil : Motion.gentle, value: history)
         }
     }
@@ -278,7 +291,7 @@ struct ShowMore: View {
 
     var body: some View {
         Button("Show \(hidden) more", action: action)
-            .buttonStyle(.link).font(.system(size: 13)).padding(.top, 6)
+            .buttonStyle(.link).font(.system(size: 12.5)).padding(.top, 6)
     }
 }
 

@@ -248,14 +248,15 @@ struct NetworkView: View {
                 } else {
                     summary
                     HStack(spacing: 8) {
-                        Picker("Scope", selection: $scope) {
-                            let outCount = model.rows.filter { !$0.connection.isListening }.count
-                            let lisCount = model.rows.count - outCount
-                            Text("Outbound (\(outCount))").tag(Scope.outbound)
-                            Text("Listening (\(lisCount))").tag(Scope.listening)
-                            Text("Closed (\(model.recentClosed.count))").tag(Scope.closed)
+                        let outCount = model.rows.filter { !$0.connection.isListening }.count
+                        let lisCount = model.rows.count - outCount
+                        SlidingSegmentControl(items: Scope.allCases, selection: $scope) { s in
+                            switch s {
+                            case .outbound: "Outbound (\(outCount))"
+                            case .listening: "Listening (\(lisCount))"
+                            case .closed: "Closed (\(model.recentClosed.count))"
+                            }
                         }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize()
                         SearchField(text: $query, prompt: "Filter by process, hostname, IP, port or signer…")
                         Picker("Sort", selection: $sortKey) {
                             ForEach(SortKey.allCases) { k in Text("Sort: \(k.rawValue)").tag(k) }

@@ -1,31 +1,38 @@
 import AppKit
 import SwiftUI
 
-/// Colours and type: system label, separator and accent colours, so BigMac follows the Mac's appearance and
-/// contrast settings, on a quiet canvas with raised cards. Sizes stay at or above the earlier ones.
+/// Matte graphite surfaces, hairline borders, monochrome chrome, and restrained semantic accents —
+/// matching BigMac's minimalist black-and-white icon across dark and light macOS appearances.
 enum Theme {
-    /// Window background behind the cards.
-    static let canvas = Color(light: 0xF0F0F2, dark: 0x252527)
-    /// Card fill: white in light mode, a step above the canvas in dark.
-    static let card = Color(light: 0xFFFFFF, dark: 0x303033)
+    /// Quiet window canvas behind the cards.
+    static let canvas = Color(light: 0xF5F5F7, dark: 0x151619)
+    /// Elevated card fill.
+    static let card = Color(light: 0xFFFFFF, dark: 0x1D1F23)
+    /// Interactive surface step above a card (active segments, hover chips).
+    static let surfaceElevated = Color(light: 0xEBECEF, dark: 0x2A2D33)
     static let raised = Color(nsColor: .windowBackgroundColor)
-    static let selected = Color.accentColor.opacity(0.12)
-    static let border = Color(nsColor: .separatorColor)
+    static let selected = Color(light: 0x000000, dark: 0xFFFFFF, alpha: 0.075)
+    static let border = Color(light: 0x000000, dark: 0xFFFFFF, alpha: 0.095)
     static let text = Color(nsColor: .labelColor)
     static let secondary = Color(nsColor: .secondaryLabelColor)
     static let tertiary = Color(nsColor: .tertiaryLabelColor)
-    static let accent = Color.accentColor
+    /// Primary monochrome ink & fill for primary actions.
+    static let primaryFill = Color(light: 0x18191C, dark: 0xF0F1F4)
+    static let primaryInk = Color(light: 0xFFFFFF, dark: 0x121316)
+    /// Restrained semantic accent (used sparingly for active selection & links).
+    static let accent = Color(light: 0x3569B0, dark: 0x7BA4DC)
 
-    static let red = Color(nsColor: .systemRed)
-    static let orange = Color(nsColor: .systemOrange)
-    static let yellow = Color(nsColor: .systemYellow)
-    static let green = Color(nsColor: .systemGreen)
-    static let blue = Color(nsColor: .systemBlue)
+    /// Desaturated, harmonious semantic tones — reserved strictly for meaning, never decoration.
+    static let red = Color(light: 0xC43B3B, dark: 0xDF6B6B)
+    static let orange = Color(light: 0xB36B1B, dark: 0xD49B54)
+    static let yellow = Color(light: 0x9E7F1E, dark: 0xC7B062)
+    static let green = Color(light: 0x2D8656, dark: 0x5CB585)
+    static let blue = Color(light: 0x3569B0, dark: 0x7BA4DC)
 
-    static let body = Font.system(size: 14)
-    static let small = Font.system(size: 13)
-    static let label = Font.system(size: 12, weight: .medium)
-    static let mono = Font.system(size: 13, design: .monospaced)
+    static let body = Font.system(size: 13.5)
+    static let small = Font.system(size: 12.5)
+    static let label = Font.system(size: 11.5, weight: .medium)
+    static let mono = Font.system(size: 12.5, design: .monospaced)
     static let title = Font.title3.weight(.semibold)
 
     static func risk(_ level: RiskLevel) -> Color {
@@ -39,7 +46,7 @@ enum Theme {
 }
 
 extension Color {
-    /// A fixed light/dark pair, for chart colours that have no system equivalent.
+    /// A fixed light/dark pair.
     init(light: UInt32, dark: UInt32, alpha: Double = 1) {
         func ns(_ hex: UInt32) -> NSColor {
             NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
@@ -51,35 +58,71 @@ extension Color {
 
 // MARK: Buttons
 
-/// Secondary action: a standard bordered push button.
+/// Secondary action: crisp matte hairline button.
 struct GhostButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        Button(configuration).buttonStyle(.bordered)
+        Button(configuration).buttonStyle(SubtleHairlineButtonStyle())
     }
 }
 
-/// The pane's main action: the accent-coloured default button.
+private struct SubtleHairlineButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12.5, weight: .medium))
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .foregroundStyle(Theme.text.opacity(enabled ? 0.92 : 0.4))
+            .background(
+                (configuration.isPressed ? Theme.text.opacity(0.11) : hovered ? Theme.text.opacity(0.075) : Theme.text.opacity(0.04)),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Theme.border.opacity(hovered ? 1.3 : 0.9), lineWidth: 0.75)
+            )
+            .lineLimit(1)
+            .fixedSize()
+            .onHover { hovered = $0 }
+            .animation(Motion.micro, value: hovered)
+    }
+}
+
+/// Primary action: high-contrast monochrome ink button (or crimson for `.danger`).
 struct PrimaryButtonStyle: PrimitiveButtonStyle {
     var tint: Color?
 
     func makeBody(configuration: Configuration) -> some View {
         Button(configuration)
-            .buttonStyle(AccentButtonStyle(tint: tint ?? Theme.accent))
+            .buttonStyle(AccentButtonStyle(tint: tint))
     }
 }
 
-/// Explicit fill keeps the primary action identifiable in inactive windows, too.
 private struct AccentButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
-    let tint: Color
+    @State private var hovered = false
+    let tint: Color?
+
     func makeBody(configuration: Configuration) -> some View {
+        let fill = tint ?? Theme.primaryFill
+        let ink = tint != nil ? Color.white : Theme.primaryInk
         configuration.label
-            .font(.system(size: 13, weight: .medium))
-            .padding(.horizontal, 11).padding(.vertical, 5)
-            .foregroundStyle(.white.opacity(enabled ? 1 : 0.65))
-            .background(tint.opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.35),
-                        in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.12)))
+            .font(.system(size: 12.5, weight: .semibold))
+            .padding(.horizontal, 12).padding(.vertical, 5.5)
+            .foregroundStyle(ink.opacity(enabled ? 1 : 0.55))
+            .background(
+                fill.opacity(enabled ? (configuration.isPressed ? 0.78 : hovered ? 0.90 : 1.0) : 0.35),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(.white.opacity(tint != nil ? 0.14 : 0.08), lineWidth: 0.75)
+            )
+            .lineLimit(1)
+            .fixedSize()
+            .onHover { hovered = $0 }
+            .animation(Motion.micro, value: hovered)
     }
 }
 
@@ -119,7 +162,7 @@ struct ActionLabel: View {
 
 // MARK: Small parts
 
-/// Status tag: a tinted capsule with an optional dot, like the tags in Mail and Reminders.
+/// Quiet semantic status tag: hairline border, subtle tint wash, tiny dot.
 struct Pill: View {
     let text: String
     var tint: Color = Theme.secondary
@@ -127,11 +170,12 @@ struct Pill: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            if dot { Circle().fill(tint).frame(width: 7, height: 7) }
-            Text(text).font(Theme.label).foregroundStyle(dot ? Theme.text : tint)
+            if dot { Circle().fill(tint).frame(width: 6, height: 6) }
+            Text(text).font(Theme.label).foregroundStyle(dot ? Theme.text.opacity(0.9) : tint)
         }
         .padding(.horizontal, 8).frame(height: 21)
-        .background(tint.opacity(0.14), in: Capsule())
+        .background(tint.opacity(0.10), in: Capsule())
+        .overlay(Capsule().strokeBorder(tint.opacity(0.22), lineWidth: 0.75))
         .fixedSize()
     }
 }
@@ -146,24 +190,43 @@ struct CheckBox: View {
     }
 }
 
-/// On/off filter, drawn as a native toggle button.
+/// Restrained monochrome toggle chip.
 struct FilterChip: View {
+    @Environment(\.isEnabled) private var enabled
     let title: String
     @Binding var isOn: Bool
 
     var body: some View {
-        Toggle(title, isOn: $isOn).toggleStyle(.button)
+        Button {
+            withAnimation(Motion.snappy) { isOn.toggle() }
+        } label: {
+            Text(title)
+                .font(.system(size: 12.5, weight: isOn ? .medium : .regular))
+                .foregroundStyle(isOn ? Theme.text : Theme.secondary)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(
+                    isOn ? Theme.surfaceElevated : Theme.text.opacity(0.03),
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(isOn ? Theme.text.opacity(0.24) : Theme.border.opacity(0.85), lineWidth: 0.75)
+                )
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.45)
     }
 }
 
 struct Hairline: View {
-    var body: some View { Divider() }
+    var body: some View {
+        Rectangle().fill(Theme.border).frame(height: 0.75)
+    }
 }
 
 // MARK: Layout
 
-/// Pane chrome: a large bold title with the pane's status under it and its actions on the right, then the
-/// pane's content on the canvas. There is no toolbar; the strip above the title stays free for dragging the window.
+/// Pane chrome: crisp title, status subtitle, right-aligned actions, and quiet canvas.
 struct PaneView<Actions: View, Content: View>: View {
     let title: String
     let status: String
@@ -177,17 +240,19 @@ struct PaneView<Actions: View, Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 26, weight: .bold)).foregroundStyle(Theme.text)
-                    Text(status.isEmpty ? " " : status).font(.system(size: 14)).foregroundStyle(Theme.secondary).lineLimit(1)
+                    Text(title).font(.system(size: 24, weight: .bold)).foregroundStyle(Theme.text)
+                    Text(status.isEmpty ? " " : status).font(.system(size: 13)).foregroundStyle(Theme.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 16)
-                if busy { ScanSweepBadge(tint: Theme.accent, size: 16) }
+                if busy { ScanSweepBadge(tint: Theme.secondary, size: 15) }
                 HStack(spacing: 8) { actions }
             }
-            .padding(.horizontal, Theme.gutter).padding(.top, 6).padding(.bottom, 18)
+            .padding(.horizontal, Theme.gutter).padding(.top, 8).padding(.bottom, 16)
             if busy, let progress {
                 VStack(spacing: 6) {
-                    ProgressView(value: min(1, max(0, progress))).progressViewStyle(.linear)
+                    ProgressView(value: min(1, max(0, progress)))
+                        .progressViewStyle(.linear)
+                        .tint(Theme.text.opacity(0.7))
                     HStack {
                         Text(status).font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(1)
                         Spacer()
@@ -206,22 +271,22 @@ struct PaneView<Actions: View, Content: View>: View {
 
 extension Theme {
     /// Space between the window edge and the cards.
-    static let gutter: CGFloat = 28
+    static let gutter: CGFloat = 26
 }
 
-/// The pane's scrolling column of cards. Lazy, so long panes only build the cards on screen.
+/// The pane's scrolling column of cards.
 struct CardColumn<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) { content }
+            LazyVStack(alignment: .leading, spacing: 14) { content }
                 .padding(.horizontal, Theme.gutter).padding(.bottom, Theme.gutter)
         }
     }
 }
 
-/// One row in a card's list. No separators; the selection is a soft rounded highlight.
+/// One row in a card's list. No separators; clean subtle highlight on hover/select.
 struct Row<Content: View>: View {
     @State private var hovered = false
     var selected = false
@@ -234,10 +299,11 @@ struct Row<Content: View>: View {
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(minHeight: 38)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Theme.selected : hovered ? Theme.text.opacity(0.04) : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(selected ? Theme.selected : hovered ? Theme.text.opacity(0.035) : .clear,
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
-            .animation(.easeOut(duration: 0.12), value: hovered)
+            .animation(Motion.micro, value: hovered)
     }
 }
 
@@ -269,7 +335,7 @@ extension EmptyState where Action == EmptyView {
     }
 }
 
-/// Inline notice (Full Disk Access, action results): a tinted rounded box.
+/// Architectural inline notice: clean neutral card surface with a thin semantic accent strip on the left.
 struct Callout: View {
     let symbol: String
     let text: String
@@ -280,14 +346,21 @@ struct Callout: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol).foregroundStyle(tint)
-            Text(text).font(Theme.small).foregroundStyle(Theme.text).textSelection(.enabled)
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(tint)
+                .frame(width: 3, height: 18)
+            Image(systemName: symbol).font(.system(size: 13.5, weight: .medium)).foregroundStyle(tint)
+            Text(text).font(Theme.small).foregroundStyle(Theme.text.opacity(0.92)).textSelection(.enabled)
             Spacer()
             if let actionTitle, let action { Button(actionTitle, action: action).buttonStyle(.ghost) }
-            if let dismiss { Button("Dismiss", action: dismiss).buttonStyle(.borderless) }
+            if let dismiss {
+                Button("Dismiss", action: dismiss)
+                    .buttonStyle(.plain).font(Theme.small).foregroundStyle(Theme.secondary)
+            }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.75))
     }
 }
 
@@ -323,7 +396,7 @@ struct SearchField: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondary)
+            Image(systemName: "magnifyingglass").font(.system(size: 12.5)).foregroundStyle(Theme.tertiary)
             TextField(prompt, text: $text).textFieldStyle(.plain).accessibilityLabel(prompt)
             if !text.isEmpty {
                 Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }
@@ -331,9 +404,9 @@ struct SearchField: View {
                     .accessibilityLabel("Clear search")
             }
         }
-        .font(Theme.small).padding(9)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border.opacity(0.65)))
+        .font(Theme.small).padding(.horizontal, 10).padding(.vertical, 7.5)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.75))
     }
 }
 
@@ -384,7 +457,7 @@ struct HoverActions<Content: View>: View {
     var body: some View {
         HStack(spacing: 6) { content }.buttonStyle(.borderless).foregroundStyle(Theme.secondary)
             .focused($focused).opacity(hovered || focused ? 1 : 0.25)
-            .animation(.easeOut(duration: 0.12), value: hovered)
+            .animation(Motion.micro, value: hovered)
     }
 }
 

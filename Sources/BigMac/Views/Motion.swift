@@ -1,74 +1,72 @@
 import SwiftUI
 
-/// Lightweight, compositor-only animations tailored for BigMac.
-/// Every looping animation pauses automatically when inactive and respects `accessibilityReduceMotion`.
+/// Subtle, tactile macOS-native motion primitives.
+/// Every animation is critically damped (no gimmicky bounce or neon halos), pauses when idle,
+/// and disables gracefully when `accessibilityReduceMotion` is enabled.
 
 enum Motion {
-    static let snappy = Animation.spring(response: 0.28, dampingFraction: 0.86)
-    static let gentle = Animation.easeOut(duration: 0.22)
-    static let micro = Animation.easeOut(duration: 0.14)
+    static let snappy = Animation.spring(response: 0.24, dampingFraction: 0.92)
+    static let disclosure = Animation.spring(response: 0.26, dampingFraction: 0.90)
+    static let gentle = Animation.easeOut(duration: 0.20)
+    static let micro = Animation.easeOut(duration: 0.12)
 }
 
-/// Pulsing protection/live badge: animates a soft concentric wave only while `active` is true and Reduce Motion is off.
+/// Quiet status icon with a gentle opacity breath only when actively working — never a loud expanding halo.
 struct ShieldPulseIcon: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let symbol: String
     let tint: Color
-    var size: CGFloat = 18
+    var size: CGFloat = 17
     var active: Bool = false
-    @State private var pulsing = false
+    @State private var dim = false
 
     var body: some View {
         ZStack {
-            if active && !reduceMotion {
-                Circle()
-                    .stroke(tint.opacity(pulsing ? 0 : 0.45), lineWidth: 2)
-                    .scaleEffect(pulsing ? 1.65 : 0.95)
-                    .frame(width: size + 8, height: size + 8)
-            }
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(tint.opacity(0.11))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(tint.opacity(0.22), lineWidth: 0.75)
+                )
             Image(systemName: symbol)
-                .font(.system(size: size, weight: .semibold))
+                .font(.system(size: size * 0.88, weight: .medium))
                 .foregroundStyle(tint)
-                .symbolEffect(.pulse, isActive: active && !reduceMotion)
+                .opacity(active && !reduceMotion && dim ? 0.58 : 1.0)
         }
-        .frame(width: size + 10, height: size + 10)
-        .onAppear { syncPulse() }
-        .onChange(of: active) { _, _ in syncPulse() }
-        .onDisappear { pulsing = false }
+        .frame(width: size + 14, height: size + 14)
+        .onAppear { sync() }
+        .onChange(of: active) { _, _ in sync() }
+        .onDisappear { dim = false }
     }
 
-    private func syncPulse() {
-        guard active && !reduceMotion else {
-            pulsing = false
-            return
-        }
-        pulsing = false
-        withAnimation(.easeOut(duration: 1.5).repeatForever(autoreverses: false)) {
-            pulsing = true
+    private func sync() {
+        guard active && !reduceMotion else { dim = false; return }
+        withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
+            dim = true
         }
     }
 }
 
-/// Compact radar-sweep ring shown while a scan or live watch is active.
+/// Minimal monochrome rotating arc shown while a scan is running.
 struct ScanSweepBadge: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var tint: Color = Theme.accent
-    var size: CGFloat = 16
+    var tint: Color = Theme.secondary
+    var size: CGFloat = 14
     @State private var angle: Double = 0
 
     var body: some View {
         ZStack {
             Circle()
-                .stroke(tint.opacity(0.22), lineWidth: 2)
+                .stroke(tint.opacity(0.20), lineWidth: 1.75)
             Circle()
-                .trim(from: 0, to: 0.34)
-                .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .trim(from: 0, to: 0.30)
+                .stroke(tint, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
                 .rotationEffect(.degrees(reduceMotion ? 0 : angle))
         }
         .frame(width: size, height: size)
         .onAppear {
             guard !reduceMotion else { return }
-            withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+            withAnimation(.linear(duration: 0.85).repeatForever(autoreverses: false)) {
                 angle = 360
             }
         }
@@ -76,37 +74,74 @@ struct ScanSweepBadge: View {
     }
 }
 
-/// Small live status dot with an optional breathing halo (e.g. Watch mode active).
+/// Subtle breathing status dot (opacity only, no ripple ring) for live Watch mode.
 struct LiveDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var color: Color = Theme.green
     var active: Bool = true
-    @State private var expanded = false
+    @State private var soft = false
 
     var body: some View {
-        ZStack {
-            if active && !reduceMotion {
-                Circle()
-                    .fill(color.opacity(expanded ? 0 : 0.38))
-                    .frame(width: 8, height: 8)
-                    .scaleEffect(expanded ? 2.2 : 1)
-            }
-            Circle()
-                .fill(color)
-                .frame(width: 7, height: 7)
-        }
-        .frame(width: 14, height: 14)
-        .onAppear { sync() }
-        .onChange(of: active) { _, _ in sync() }
-        .onDisappear { expanded = false }
+        Circle()
+            .fill(color)
+            .opacity(active && !reduceMotion && soft ? 0.38 : 1.0)
+            .frame(width: 6, height: 6)
+            .onAppear { sync() }
+            .onChange(of: active) { _, _ in sync() }
+            .onDisappear { soft = false }
     }
 
     private func sync() {
-        guard active && !reduceMotion else { expanded = false; return }
-        expanded = false
-        withAnimation(.easeOut(duration: 1.3).repeatForever(autoreverses: false)) {
-            expanded = true
+        guard active && !reduceMotion else { soft = false; return }
+        withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+            soft = true
         }
+    }
+}
+
+/// Tactile segmented filter pill bar with a fluid `matchedGeometryEffect` sliding thumb.
+struct SlidingSegmentControl<Item: Hashable & Identifiable>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var ns
+    let items: [Item]
+    @Binding var selection: Item
+    let label: (Item) -> String
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(items) { item in
+                let active = selection == item
+                Button {
+                    if reduceMotion {
+                        selection = item
+                    } else {
+                        withAnimation(Motion.snappy) { selection = item }
+                    }
+                } label: {
+                    Text(label(item))
+                        .font(.system(size: 12.5, weight: active ? .medium : .regular))
+                        .foregroundStyle(active ? Theme.text : Theme.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background {
+                            if active {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Theme.surfaceElevated)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(Theme.border.opacity(0.85), lineWidth: 0.75)
+                                    )
+                                    .matchedGeometryEffect(id: "segmentThumb", in: ns)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.border.opacity(0.75), lineWidth: 0.75))
     }
 }
 

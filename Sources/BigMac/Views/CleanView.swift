@@ -6,8 +6,16 @@ struct CleanView: View {
     @State private var confirm = false
     @State private var collapsed: Set<JunkCategory> = []
     @State private var showAll: Set<JunkCategory> = []
+    enum CleanFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case safe = "Safe"
+        case review = "Review"
+        case selected = "Selected"
+        var id: String { rawValue }
+    }
+
     @State private var query = ""
-    @State private var filter = "All"
+    @State private var filter: CleanFilter = .all
     private let pageSize = 50
 
     var body: some View {
@@ -44,10 +52,10 @@ struct CleanView: View {
                     filterBar
                     if !model.allItems.isEmpty && !model.allItems.contains(where: matches) {
                         Callout(symbol: "line.3.horizontal.decrease.circle", text: "No items match these filters.", tint: Theme.secondary,
-                                actionTitle: "Clear filters") { query = ""; filter = "All" }
+                                actionTitle: "Clear filters") { query = ""; filter = .all }
                     }
                     ForEach(JunkCategory.allCases) { category in
-                        if let result = model.results[category], result.items.contains(where: matches) || result.note != nil && query.isEmpty && filter == "All" {
+                        if let result = model.results[category], result.items.contains(where: matches) || result.note != nil && query.isEmpty && filter == .all {
                             card(category, result)
                         }
                     }
@@ -62,26 +70,24 @@ struct CleanView: View {
     }
 
     private var filterBar: some View {
-        VStack(spacing: 10) {
+        HStack(spacing: 10) {
+            SlidingSegmentControl(items: CleanFilter.allCases, selection: $filter) { $0.rawValue }
             SearchField(text: $query, prompt: "Filter items or paths…")
-            FlowLayout {
-                ForEach(["All", "Safe", "Review", "Selected"], id: \.self) { value in
-                    FilterChip(title: value, isOn: Binding(get: { filter == value }, set: { _ in filter = value }))
-                }
-                if model.results.count > 1 {
-                    Button(collapsed.isEmpty ? "Collapse all" : "Expand all") {
+            if model.results.count > 1 {
+                Button(collapsed.isEmpty ? "Collapse all" : "Expand all") {
+                    withAnimation(Motion.disclosure) {
                         collapsed = collapsed.isEmpty ? Set(JunkCategory.allCases) : []
-                    }.buttonStyle(.ghost)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }.buttonStyle(.ghost)
+            }
         }
     }
 
     private func matches(_ item: JunkItem) -> Bool {
         let matchesQuery = query.isEmpty || (item.displayPath + " " + (item.detail ?? "")).localizedCaseInsensitiveContains(query)
         let safe = !item.needsReview && item.blocked == nil && (model.jev[item.url]?.value ?? 1) >= 0.5
-        return matchesQuery && (filter == "All" || filter == "Safe" && safe || filter == "Review" && item.needsReview
-                               || filter == "Selected" && model.selected.contains(item.url))
+        return matchesQuery && (filter == .all || filter == .safe && safe || filter == .review && item.needsReview
+                               || filter == .selected && model.selected.contains(item.url))
     }
 
     private func toggle(_ item: JunkItem) {
@@ -123,7 +129,9 @@ struct CleanView: View {
                 Button(allSelected(result) ? "Deselect" : "Select all") { toggleAll(result) }.buttonStyle(.link).disabled(model.busy)
             }
             Button {
-                if open { collapsed.insert(category) } else { collapsed.remove(category) }
+                withAnimation(Motion.disclosure) {
+                    if open { collapsed.insert(category) } else { collapsed.remove(category) }
+                }
             } label: {
                 Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
                     .rotationEffect(.degrees(open ? 0 : -90))

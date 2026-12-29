@@ -248,9 +248,8 @@ private struct ToolCard: View {
             }
         }
         .padding(13)
-        .background(hovered ? Theme.text.opacity(0.04) : Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(hovered ? pane.tint.opacity(0.35) : Theme.border.opacity(0.65)))
-        .scaleEffect(hovered && !reduceMotion ? 1.006 : 1.0)
+        .background(hovered ? Theme.surfaceElevated.opacity(0.6) : Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(hovered ? Theme.text.opacity(0.18) : Theme.border, lineWidth: 0.75))
         .contentShape(Rectangle())
         .onTapGesture { open(pane) }
         .onHover { hovered = $0 }

@@ -212,7 +212,7 @@ struct AuditView: View {
                 if open { detail(o, verdict).padding(.leading, 84) }
             }
             .contentShape(Rectangle())
-            .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { if open { expanded.remove(o.id) } else { expanded.insert(o.id) } } }
+            .onTapGesture { withAnimation(Motion.disclosure) { if open { expanded.remove(o.id) } else { expanded.insert(o.id) } } }
         }
         .contextMenu { actions(o) }
     }

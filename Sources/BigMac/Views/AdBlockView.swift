@@ -38,6 +38,22 @@ struct AdBlockView: View {
                     if let message = model.message {
                         Callout(symbol: "exclamationmark.triangle", text: message, actionTitle: "Dismiss") { model.message = nil }
                     }
+                    if let drift = model.hostsDrift {
+                        Callout(
+                            symbol: "exclamationmark.shield",
+                            text: drift.summary,
+                            tint: Theme.orange,
+                            actionTitle: drift.expected == "off" ? "Accept current" : "Re-apply /etc/hosts",
+                            dismiss: { model.acceptCurrentHostsBaseline() },
+                            action: {
+                                if drift.expected == "off" {
+                                    model.acceptCurrentHostsBaseline()
+                                } else {
+                                    confirmSystemWide = true
+                                }
+                            }
+                        )
+                    }
                     if model.showLayoutNotice {
                         Callout(symbol: "puzzlepiece.extension", text: "BigMac's pop-up blocker and YouTube ad skipper are now one Safari extension, BigMac Pop-up and YouTube Blocker. Check that it's on in Safari's Extensions settings; the separate YouTube Ad Skipper is gone.",
                                 tint: Theme.blue, actionTitle: "OK") { model.dismissLayoutNotice() }

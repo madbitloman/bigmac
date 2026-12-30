@@ -53,6 +53,7 @@ final class AdBlockModel {
     var showLayoutNotice = false
 
     var hosts = HostsBlocker.Status()
+    var hostsDrift: StateStore.BlockingDrift?
     /// Fingerprint the hosts block would have with the current allowed sites.
     var hostsExpected: String?
     /// How many servers the hosts block would hold with the current allowed sites.
@@ -154,11 +155,13 @@ final class AdBlockModel {
             settings.allowedDomains.append(domain)
             settings.allowedDomains.sort()
         }
+        StateStore.shared.recordBlockEvent(kind: "safari_allow", target: domain, action: "allow", succeeded: true)
         return true
     }
 
     func removeAllowed(_ domain: String) {
         update { $0.allowedDomains.removeAll { $0 == domain } }
+        StateStore.shared.recordBlockEvent(kind: "safari_allow", target: domain, action: "unallow", succeeded: true)
     }
 
     /// Every change starts from what's saved now, not from this pane's copy: the Safari toolbar page changes the
@@ -252,6 +255,13 @@ final class AdBlockModel {
         hosts = snapshot.status
         hostsExpected = snapshot.expected
         hostsAvailable = snapshot.count
+        hostsDrift = StateStore.shared.validateHostsStatus(snapshot.status)
+    }
+
+    func acceptCurrentHostsBaseline() {
+        StateStore.shared.setBlockState(key: "hosts.installed", value: hosts.installed ? "1" : "0")
+        StateStore.shared.setBlockState(key: "hosts.fingerprint", value: hosts.fingerprint ?? "")
+        hostsDrift = nil
     }
 
     /// Safari's Extensions settings, showing BigMac's content blocker (Safari shows the others beside it).
@@ -328,9 +338,20 @@ final class AdBlockModel {
         hostsBusy = true
         defer { hostsBusy = false }
         let allowed = settings.allowedDomains
+        let names = on ? HostsBlocker.names(allowed: allowed) : []
+        let expectedFP = on ? HostsBlocker.fingerprint(names) : ""
         let problem = await Task.detached {
-            HostsBlocker.install(names: on ? HostsBlocker.names(allowed: allowed) : [])
+            HostsBlocker.install(names: names)
         }.value
+        if let problem {
+            AppLog.error("AdBlock", "Failed to \(on ? "install" : "remove") /etc/hosts blocklist", context: problem)
+            StateStore.shared.recordBlockEvent(kind: "hosts", target: "/etc/hosts", action: on ? "enable" : "disable", detail: problem, succeeded: false)
+        } else {
+            StateStore.shared.setBlockState(key: "hosts.installed", value: on ? "1" : "0")
+            StateStore.shared.setBlockState(key: "hosts.fingerprint", value: expectedFP)
+            StateStore.shared.recordBlockEvent(kind: "hosts", target: "/etc/hosts", action: on ? "enable" : "disable",
+                                               detail: on ? "\(names.count) servers" : "removed", succeeded: true)
+        }
         message = problem
         hostsSnapshot = nil
         hostsTask = nil

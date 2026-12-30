@@ -181,6 +181,26 @@ struct NetworkView: View {
                             }
                         }
                     }
+                    if !model.blockHistory.isEmpty {
+                        Hairline()
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Recent Blocking & Firewall History (\(model.blockHistory.count))")
+                                .font(Theme.label).foregroundStyle(Theme.tertiary).textCase(.uppercase)
+                            ForEach(model.blockHistory.prefix(8)) { ev in
+                                HStack(spacing: 6) {
+                                    Circle().fill(ev.succeeded ? Theme.green : Theme.red).frame(width: 5, height: 5)
+                                    Text(ev.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                        .font(Theme.mono).foregroundStyle(Theme.tertiary)
+                                    Text("\(ev.action) \(ev.target)")
+                                        .font(Theme.small).foregroundStyle(Theme.text).lineLimit(1)
+                                    if let detail = ev.detail, !detail.isEmpty {
+                                        Text("· \(detail)").font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(1)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -233,6 +253,24 @@ struct NetworkView: View {
             CardColumn {
                 if let msg = model.filterMessage {
                     Callout(symbol: "shield", text: msg, tint: Theme.blue, actionTitle: "Dismiss") { model.filterMessage = nil }
+                }
+                if !model.postureDrifts.isEmpty {
+                    let driftSummary = model.postureDrifts.map(\.summary).joined(separator: " ")
+                    let hasPFDrift = model.postureDrifts.contains { $0.kind.hasPrefix("pf.") }
+                    Callout(
+                        symbol: "exclamationmark.shield",
+                        text: driftSummary,
+                        tint: Theme.orange,
+                        actionTitle: hasPFDrift ? "Re-apply pf rules" : "Accept current",
+                        dismiss: { model.acceptCurrentPostureAsBaseline() },
+                        action: {
+                            if hasPFDrift {
+                                Task { await model.reapplySavedBlockRules() }
+                            } else {
+                                model.acceptCurrentPostureAsBaseline()
+                            }
+                        }
+                    )
                 }
                 firewallStrip
                 if model.rows.isEmpty {

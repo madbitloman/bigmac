@@ -1,37 +1,84 @@
 import SwiftUI
 
-/// "Other Browsers": one clean row per detected Chromium/Firefox browser with its real macOS app icon
-/// and on-demand setup instructions (or direct Store / signed .xpi install when available).
+/// "Chrome and Firefox": when a Chrome Web Store ID or Mozilla-signed `.xpi` is bundled, shows 1-click install rows.
+/// Otherwise keeps the clunky manual Developer Mode / Temporary Add-on flow collapsed behind an Advanced disclosure
+/// and offers a direct link to the Browser Extensions security analyzer.
 struct BrowserExtensionCard: View {
     @Environment(AdBlockModel.self) private var model
+    @Environment(AppNavigation.self) private var navigation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expandedBrowserID: String?
+    @State private var showManualSideload = false
+
+    private var hasOneClickInstall: Bool {
+        model.chromeWebStoreID != nil || model.signedFirefoxXPI != nil
+    }
 
     var body: some View {
-        Card("Chrome and Firefox", trailing: model.browserExtension.map { "Version \($0.version)" }) {
+        Card("Chrome and Firefox", trailing: model.browserExtension.map { hasOneClickInstall ? "Version \($0.version)" : "Manual install" }) {
             if let bundled = model.browserExtension {
-                CardRows {
-                    SettingRow(title: bundled.name,
-                               detail: "Ad, tracker, pop-up and YouTube blocking for Chromium browsers and Firefox. Keeps its own settings under its toolbar button.") {
-                        Button { model.showBrowserExtension() } label: { ActionLabel("Show in Finder", symbol: "folder") }
-                            .buttonStyle(.ghost)
-                    }
-                }
-                if let note = model.browserExtensionNote {
-                    Text(note).font(Theme.small).foregroundStyle(Theme.green)
-                }
-                if model.browsers.isEmpty {
-                    Note("No Chrome, Brave, Edge, Arc, Vivaldi, Opera or Firefox found on this Mac.")
+                if hasOneClickInstall {
+                    oneClickContent(bundled)
                 } else {
-                    Hairline()
-                    CardRows {
-                        ForEach(model.browsers) { browser in
-                            browserRow(browser)
-                        }
-                    }
+                    collapsedManualContent(bundled)
                 }
             } else {
                 Note("This copy of BigMac was built without the Chrome and Firefox extension.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func collapsedManualContent(_ bundled: BrowserExtension.Bundled) -> some View {
+        SettingRow(
+            title: "BigMac Ad & Pop-up Blocker for other browsers",
+            detail: "Safari blocking is native and automatic. Chrome and Firefox blocking currently requires manual Developer Mode / Temporary Add-on loading until Store/AMO signing is configured."
+        ) {
+            Button {
+                navigation.selectedPane = .extensions
+            } label: {
+                ActionLabel("Inspect Extensions", symbol: "puzzlepiece.extension")
+            }
+            .buttonStyle(.ghost)
+        }
+
+        Hairline()
+
+        DisclosureGroup(isExpanded: $showManualSideload) {
+            VStack(alignment: .leading, spacing: 10) {
+                oneClickContent(bundled)
+            }
+            .padding(.top, 8)
+        } label: {
+            HStack(spacing: 6) {
+                Text("Advanced: sideload \(bundled.name) (v\(bundled.version)) manually")
+                    .font(Theme.small).foregroundStyle(Theme.secondary)
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+    }
+
+    @ViewBuilder
+    private func oneClickContent(_ bundled: BrowserExtension.Bundled) -> some View {
+        CardRows {
+            SettingRow(title: "BigMac Ad & Pop-up Blocker" + (bundled.name != "BigMac Ad & Pop-up Blocker" ? " (\(bundled.name))" : ""),
+                       detail: "Ad, tracker, pop-up and YouTube blocking for Chromium browsers and Firefox. Keeps its own settings under its toolbar button.") {
+                Button { model.showBrowserExtension() } label: { ActionLabel("Show in Finder", symbol: "folder") }
+                    .buttonStyle(.ghost)
+            }
+        }
+        if let note = model.browserExtensionNote {
+            Text(note).font(Theme.small).foregroundStyle(Theme.green)
+        }
+        if model.browsers.isEmpty {
+            Note("No Chrome, Brave, Edge, Arc, Vivaldi, Opera or Firefox found on this Mac.")
+        } else {
+            Hairline()
+            CardRows {
+                ForEach(model.browsers) { browser in
+                    browserRow(browser)
+                }
             }
         }
     }

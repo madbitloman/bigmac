@@ -75,6 +75,7 @@ final class JunkModel {
     private(set) var activity = Activity.idle
     var status = ""
     var lastCleanedSummary: String?
+    var lastError: String?
 
     var scanning: Bool { activity == .scanning }
     var busy: Bool { activity != .idle }
@@ -237,6 +238,13 @@ final class JunkModel {
             + (result.failures.isEmpty ? "" : " — \(result.failures.count) failed")
         let gone = Set(result.trashed)
         lastCleanedSummary = gone.isEmpty ? nil : status
+        if !result.failures.isEmpty {
+            let details = result.failures.prefix(3).map { "\(FS.tildePath($0.0)): \($0.1)" }.joined(separator: " · ")
+            lastError = "Couldn't remove \(result.failures.count) item\(result.failures.count == 1 ? "" : "s"): \(details)"
+            AppLog.error("Clean", "Smart Clean failed on \(result.failures.count) item(s)", context: details)
+        } else {
+            lastError = nil
+        }
         for key in results.keys { results[key]?.items.removeAll { gone.contains($0.url) } }
         selected.subtract(gone)
     }
@@ -254,6 +262,7 @@ final class DuplicatesModel {
     var selected: Set<URL> = []
     var hasScanned = false
     var lastPurgedSummary: String?
+    var lastError: String?
     private(set) var activity = Activity.idle
     var status = ""
 
@@ -355,6 +364,13 @@ final class DuplicatesModel {
         status = "Moved \(result.trashed.count) files (\(result.freed.bytes)) to Trash — empty it to reclaim the space"
             + (result.failures.isEmpty ? "" : " — \(result.failures.count) failed")
         if !gone.isEmpty { lastPurgedSummary = status }
+        if !result.failures.isEmpty {
+            let details = result.failures.prefix(3).map { "\(FS.tildePath($0.0)): \($0.1)" }.joined(separator: " · ")
+            lastError = "Couldn't move \(result.failures.count) duplicate\(result.failures.count == 1 ? "" : "s") to Trash: \(details)"
+            AppLog.error("Duplicates", "Failed to trash \(result.failures.count) duplicate(s)", context: details)
+        } else {
+            lastError = nil
+        }
     }
 }
 
@@ -367,6 +383,8 @@ final class AppsModel {
     var unusedDays = 90
     var onlyUnused = false
     var lastUninstalledSummary: String?
+    var lastError: String?
+    var lastErrorDetails: String?
     private(set) var activity = Activity.idle
     var status = ""
 
@@ -446,17 +464,37 @@ final class AppsModel {
         }
     }
 
-    func uninstall(_ app: AppInfo, includeLeftovers: Bool) async {
+    func uninstall(_ app: AppInfo, includeLeftovers: Bool, includeLaunchItems: Bool = false) async {
         guard begin(.trashing) else { return }
         defer { activity = .idle }
-        var targets = [(url: app.url, size: app.size)]
-        if includeLeftovers { targets += app.leftovers.map { ($0, Int64(0)) } }
-        let result = await Task.detached { FS.trash(targets) }.value
-        if result.trashed.contains(app.url) { apps.removeAll { $0.url == app.url } }
-        status = result.failures.isEmpty
-            ? "Moved \(app.name) to Trash (\((app.size + (includeLeftovers ? app.leftoverSize : 0)).bytes))"
-            : "Could not remove: \(result.failures.map { $0.1 }.joined(separator: ", "))"
-        if !result.trashed.isEmpty { lastUninstalledSummary = status }
+        lastError = nil
+        lastErrorDetails = nil
+        status = "Removing \(app.name)…"
+        let outcome = await Task.detached {
+            AppUninstaller.uninstall(app, includeLeftovers: includeLeftovers, includeLaunchItems: includeLaunchItems)
+        }.value
+        if outcome.removed.contains(app.url) {
+            apps.removeAll { $0.url == app.url }
+        }
+        if outcome.failed.isEmpty {
+            let notesPart = outcome.notes.isEmpty ? "" : " · " + outcome.notes.joined(separator: " · ")
+            status = "Moved \(app.name) to Trash (\(outcome.freed.bytes))\(notesPart)"
+            lastUninstalledSummary = status
+        } else if outcome.cancelled {
+            let msg = "Cancelled uninstalling \(app.name) (administrator password prompt was dismissed)."
+            status = msg
+            lastError = msg
+        } else {
+            let first = outcome.failed[0]
+            let msg = "Couldn't remove \(app.name): \(first.1)"
+            let allDetails = outcome.failed.map { "\(FS.tildePath($0.0)): \($0.1)" }.joined(separator: "\n")
+            status = msg
+            lastError = msg
+            lastErrorDetails = allDetails
+            if outcome.removed.contains(app.url) {
+                lastUninstalledSummary = "Moved \(app.name) to Trash, but \(outcome.failed.count) related item(s) could not be removed."
+            }
+        }
     }
 }
 
@@ -492,6 +530,8 @@ final class NetworkModel {
     var recentClosed: [ClosedConnection] = []
     /// macOS Application Firewall + Packet Filter (pf) posture and active IP blocklist.
     var posture = TrafficFilter.FirewallPosture()
+    var postureDrifts: [StateStore.BlockingDrift] = []
+    var blockHistory: [StateStore.BlockEvent] = []
     var filterBusy = false
     var filterMessage: String?
     // Nothing polls until the user clicks Snapshot or Watch.
@@ -659,6 +699,37 @@ final class NetworkModel {
     func refreshPosture() async {
         let p = await Task.detached { TrafficFilter.readPosture() }.value
         posture = p
+        postureDrifts = StateStore.shared.validateNetworkPosture(p)
+        blockHistory = StateStore.shared.recentBlockEvents(limit: 40)
+    }
+
+    func acceptCurrentPostureAsBaseline() {
+        let store = StateStore.shared
+        if let json = try? JSONEncoder().encode(posture.blockedIPs), let s = String(data: json, encoding: .utf8) {
+            store.setBlockState(key: "pf.blocked_ips", value: s)
+        }
+        store.setBlockState(key: "pf.scrub_enabled", value: posture.scrubEnabled ? "1" : "0")
+        if let fw = posture.firewallEnabled { store.setBlockState(key: "firewall.enabled", value: fw ? "1" : "0") }
+        if let st = posture.stealthMode { store.setBlockState(key: "firewall.stealth", value: st ? "1" : "0") }
+        postureDrifts = []
+    }
+
+    func reapplySavedBlockRules() async {
+        guard !filterBusy else { return }
+        filterBusy = true
+        filterMessage = nil
+        defer { filterBusy = false }
+        let savedIPs = StateStore.shared.savedBlockedIPs()
+        let savedScrub = StateStore.shared.savedScrubEnabled()
+        let error = await Task.detached { TrafficFilter.applyPacketFilter(blocked: savedIPs, scrub: savedScrub) }.value
+        if let error {
+            AppLog.error("Network", "Failed to re-apply saved pf rules", context: error)
+            StateStore.shared.recordBlockEvent(kind: "pf_ip", target: "\(savedIPs.count) saved IP(s)", action: "reapply", detail: error, succeeded: false)
+        } else {
+            StateStore.shared.recordBlockEvent(kind: "pf_ip", target: "\(savedIPs.count) saved IP(s)", action: "reapply", detail: "scrub=\(savedScrub)", succeeded: true)
+        }
+        await refreshPosture()
+        filterMessage = error ?? "Re-applied saved Packet Filter (pf) rules."
     }
 
     func isBlocked(_ ip: String) -> Bool {
@@ -671,6 +742,14 @@ final class NetworkModel {
         filterMessage = nil
         defer { filterBusy = false }
         let error = await Task.detached { TrafficFilter.applyAppFirewall(enabled: enabled, stealth: stealth) }.value
+        if let error {
+            AppLog.error("Network", "Failed to apply Application Firewall settings", context: error)
+            StateStore.shared.recordBlockEvent(kind: "firewall", target: "Application Firewall", action: enabled ? "enable" : "disable", detail: error, succeeded: false)
+        } else {
+            StateStore.shared.setBlockState(key: "firewall.enabled", value: enabled ? "1" : "0")
+            StateStore.shared.setBlockState(key: "firewall.stealth", value: stealth ? "1" : "0")
+            StateStore.shared.recordBlockEvent(kind: "firewall", target: "Application Firewall", action: enabled ? "enable" : "disable", detail: stealth ? "stealth=on" : "stealth=off", succeeded: true)
+        }
         await refreshPosture()
         filterMessage = error ?? (enabled ? "Application Firewall enabled\(stealth ? " with Stealth Mode" : "")." : "Application Firewall turned off.")
     }
@@ -688,6 +767,16 @@ final class NetworkModel {
         let next = TrafficFilter.normalizedTargets(posture.blockedIPs + [target])
         let scrub = posture.scrubEnabled
         let error = await Task.detached { TrafficFilter.applyPacketFilter(blocked: next, scrub: scrub) }.value
+        if let error {
+            AppLog.error("Network", "Failed to block IP \(target) in pf", context: error)
+            StateStore.shared.recordBlockEvent(kind: "pf_ip", target: target, action: "block", detail: error, succeeded: false)
+        } else {
+            if let data = try? JSONEncoder().encode(next), let s = String(data: data, encoding: .utf8) {
+                StateStore.shared.setBlockState(key: "pf.blocked_ips", value: s)
+            }
+            StateStore.shared.setBlockState(key: "pf.scrub_enabled", value: scrub ? "1" : "0")
+            StateStore.shared.recordBlockEvent(kind: "pf_ip", target: target, action: "block", detail: "\(next.count) total blocked", succeeded: true)
+        }
         await refreshPosture()
         filterMessage = error ?? "Blocked \(target) in macOS Packet Filter (pf)."
     }
@@ -701,6 +790,15 @@ final class NetworkModel {
         let next = posture.blockedIPs.filter { $0 != target }
         let scrub = posture.scrubEnabled
         let error = await Task.detached { TrafficFilter.applyPacketFilter(blocked: next, scrub: scrub) }.value
+        if let error {
+            AppLog.error("Network", "Failed to unblock IP \(target) in pf", context: error)
+            StateStore.shared.recordBlockEvent(kind: "pf_ip", target: target, action: "unblock", detail: error, succeeded: false)
+        } else {
+            if let data = try? JSONEncoder().encode(next), let s = String(data: data, encoding: .utf8) {
+                StateStore.shared.setBlockState(key: "pf.blocked_ips", value: s)
+            }
+            StateStore.shared.recordBlockEvent(kind: "pf_ip", target: target, action: "unblock", detail: "\(next.count) remaining", succeeded: true)
+        }
         await refreshPosture()
         filterMessage = error ?? "Unblocked \(target)."
     }
@@ -712,6 +810,13 @@ final class NetworkModel {
         defer { filterBusy = false }
         let blocked = posture.blockedIPs
         let error = await Task.detached { TrafficFilter.applyPacketFilter(blocked: blocked, scrub: on) }.value
+        if let error {
+            AppLog.error("Network", "Failed to update pf packet scrubbing", context: error)
+            StateStore.shared.recordBlockEvent(kind: "pf_scrub", target: "pf scrub", action: on ? "enable" : "disable", detail: error, succeeded: false)
+        } else {
+            StateStore.shared.setBlockState(key: "pf.scrub_enabled", value: on ? "1" : "0")
+            StateStore.shared.recordBlockEvent(kind: "pf_scrub", target: "pf scrub", action: on ? "enable" : "disable", succeeded: true)
+        }
         await refreshPosture()
         filterMessage = error ?? (on ? "Packet scrubbing enabled in pf." : "Packet scrubbing turned off.")
     }
@@ -825,11 +930,16 @@ final class AuditModel {
         didSet { UserDefaults.standard.set(openAIModel, forKey: "openAIModel") }
     }
     var lastScan: Date?
-    /// Observation IDs from the previous audit run, so rescans highlight newly appearing items.
+    /// Observation IDs from the previous audit run (persisted in SQLite across restarts), so rescans highlight newly appearing items.
     private(set) var previousIDs: Set<String> = []
     private(set) var newFindingIDs: Set<String> = []
+    /// IDs whose AI verdict was hydrated from local SQLite review history because the item's content hash did not change.
+    private(set) var cachedVerdictIDs: Set<String> = []
+    private(set) var auditRuns: [StateStore.AuditRunSummary] = StateStore.shared.recentAuditRuns(limit: 25)
 
     func isNewFinding(_ o: AuditItem) -> Bool { newFindingIDs.contains(o.id) }
+    func isCachedVerdict(_ o: AuditItem) -> Bool { cachedVerdictIDs.contains(o.id) }
+    func refreshHistory() { auditRuns = StateStore.shared.recentAuditRuns(limit: 25) }
 
     /// Plain-text Markdown export of the current security audit report (redacted of secrets/home path).
     func markdownReport() -> String {
@@ -890,6 +1000,20 @@ final class AuditModel {
 
     func setDismissed(_ o: AuditItem, _ on: Bool) {
         dismissed[o.id] = on ? Marks.seal(o.markContent) : nil
+        if on {
+            StateStore.shared.saveReviewDecision(
+                itemID: o.id,
+                kind: "audit_fp",
+                title: o.title,
+                decision: "false_positive",
+                contentHash: StateStore.contentHash(for: o),
+                rationale: "Marked false positive by user",
+                severity: o.severity.rawValue
+            )
+            StateStore.shared.recordBlockEvent(kind: "audit_review", target: o.title, action: "false_positive", succeeded: true)
+        } else {
+            StateStore.shared.removeReviewDecision(itemID: o.id)
+        }
     }
 
     /// The model's call adjusts the measured severity once it has judged an item; a false-positive mark wins over both.
@@ -913,6 +1037,7 @@ final class AuditModel {
         guard phase == .idle else { return }
         phase = .collecting
         verdicts = [:]
+        cachedVerdictIDs = []
         triageNote = nil
         let id = UUID(), token = ScanCancellation()
         collectID = id
@@ -927,15 +1052,42 @@ final class AuditModel {
         collectToken = nil
         phase = .idle
         guard !token.isCancelled, !Task.isCancelled else { triageNote = " · collection cancelled"; return }
-        if lastScan != nil {
+
+        // Diff against previous audit run (persisted in SQLite so it survives restarts).
+        let persistedPrev = StateStore.shared.latestAuditFindingHashes()
+        if !persistedPrev.isEmpty {
+            let prev = Set(persistedPrev.keys)
+            previousIDs = prev
+            newFindingIDs = Set(found.observations.map(\.id)).subtracting(prev)
+        } else if lastScan != nil {
             let prev = Set(report.observations.map(\.id))
             previousIDs = prev
             newFindingIDs = Set(found.observations.map(\.id)).subtracting(prev)
         } else {
             newFindingIDs = []
         }
+
+        // Hydrate cached AI verdicts from SQLite when an item's content hash is unchanged.
+        let savedAI = Dictionary(uniqueKeysWithValues: StateStore.shared.allReviewDecisions(kind: "audit_ai").map { ($0.itemID, $0) })
+        var hydrated: [String: AuditVerdict] = [:]
+        var cachedIDs: Set<String> = []
+        for item in found.observations {
+            guard let rec = savedAI[item.id],
+                  rec.contentHash == StateStore.contentHash(for: item),
+                  let call = AuditVerdict.Call(rawValue: rec.decision),
+                  let sevRaw = rec.severity,
+                  let sev = RiskLevel(rawValue: sevRaw),
+                  let rationale = rec.rationale else { continue }
+            hydrated[item.id] = AuditVerdict(call: call, severity: sev, atRisk: "", rationale: rationale, action: rec.actionText ?? "")
+            cachedIDs.insert(item.id)
+        }
+
         report = found
+        verdicts = hydrated
+        cachedVerdictIDs = cachedIDs
         lastScan = Date()
+        StateStore.shared.recordAuditRun(observations: found.observations, notes: found.notes, severityFor: { self.severity($0) })
+        refreshHistory()
         phase = .idle
         if triageAfterScan { await triage() }
     }
@@ -962,7 +1114,26 @@ final class AuditModel {
         }
         phase = .triaging(model: client.model, items: items.count)
         let outcome = await Task.detached { AuditTriage.triage(items, client: client) }.value
-        verdicts = outcome.verdicts
+        for (itemID, verdict) in outcome.verdicts {
+            verdicts[itemID] = verdict
+            cachedVerdictIDs.remove(itemID)
+            if let item = items.first(where: { $0.id == itemID }) {
+                StateStore.shared.saveReviewDecision(
+                    itemID: itemID,
+                    kind: "audit_ai",
+                    title: item.title,
+                    decision: verdict.call.rawValue,
+                    contentHash: StateStore.contentHash(for: item),
+                    rationale: verdict.rationale,
+                    actionText: verdict.action,
+                    severity: verdict.severity.rawValue,
+                    model: client.model
+                )
+            }
+        }
+        for err in outcome.errors {
+            AppLog.error("Audit", "AI triage batch failed", context: err)
+        }
         phase = .idle
         let tokens = outcome.usage.input + outcome.usage.output
         let cost = listPrice(model: client.model).map { Double(outcome.usage.input) / 1e6 * $0.0 + Double(outcome.usage.output) / 1e6 * $0.1 }
@@ -988,8 +1159,12 @@ final class AuditModel {
         defer { phase = .idle }
         let result = await Task.detached { FS.trash([(url, 0)]) }.value
         if result.trashed.isEmpty {
-            return "Couldn't move \(FS.tildePath(url)) to Trash (\(result.failures.first?.1 ?? "permission denied")). System items need: sudo rm \"\(url.path)\""
+            let reason = result.failures.first?.1 ?? "permission denied"
+            AppLog.error("Audit", "Failed to trash \(url.lastPathComponent)", context: "\(url.path): \(reason)")
+            StateStore.shared.recordBlockEvent(kind: "launch_removal", target: o.title, action: "trash", detail: reason, succeeded: false)
+            return "Couldn't move \(FS.tildePath(url)) to Trash (\(reason)). System items need: sudo rm \"\(url.path)\""
         }
+        StateStore.shared.recordBlockEvent(kind: "launch_removal", target: o.title, action: "trash", detail: FS.tildePath(url), succeeded: true)
         report.observations.removeAll { $0.id == o.id }
         return "Moved \(url.lastPathComponent) to Trash. Log out or restart to stop anything it already launched."
     }
@@ -1005,7 +1180,16 @@ final class AuditModel {
         phase = .removing
         defer { phase = .idle }
         let outcome = await Task.detached { Removal.execute(plan, selected: selected) }.value
-        if outcome.failed.isEmpty { report.observations.removeAll { $0.id == o.id } }
+        if outcome.failed.isEmpty {
+            report.observations.removeAll { $0.id == o.id }
+            StateStore.shared.recordBlockEvent(kind: "launch_removal", target: plan.label, action: "remove",
+                                               detail: "Moved \(outcome.removed.count) item(s) to Trash", succeeded: true)
+        } else {
+            let errDetail = outcome.failed.map { "\(FS.tildePath($0.0)): \($0.1)" }.joined(separator: "; ")
+            AppLog.error("Audit", "Failed to remove launch item \(plan.label)", context: errDetail)
+            StateStore.shared.recordBlockEvent(kind: "launch_removal", target: plan.label, action: "remove",
+                                               detail: errDetail, succeeded: false)
+        }
         var parts = outcome.log
         if !outcome.removed.isEmpty { parts.append("Moved \(outcome.removed.count) item\(outcome.removed.count == 1 ? "" : "s") to the Trash") }
         if !outcome.failed.isEmpty {

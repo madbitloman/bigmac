@@ -62,6 +62,7 @@ enum BrowserExtension {
         let sums: URL
         let name: String
         let version: String
+        let geckoID: String?
     }
 
     struct SignedFirefoxXPI: Sendable, Equatable {
@@ -80,9 +81,11 @@ enum BrowserExtension {
                   let data = try? Data(contentsOf: folder.appending(path: "manifest.json")),
                   let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else { continue }
+            let geckoID = ((manifest["browser_specific_settings"] as? [String: Any])?["gecko"] as? [String: Any])?["id"] as? String
             return Bundled(folder: folder, sums: sums,
                            name: manifest["name"] as? String ?? "Browser extension",
-                           version: manifest["version"] as? String ?? "")
+                           version: manifest["version"] as? String ?? "",
+                           geckoID: geckoID)
         }
         return nil
     }

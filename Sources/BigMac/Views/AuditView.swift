@@ -18,6 +18,7 @@ struct AuditView: View {
     }
     @State private var confirming: Confirming?
     @State private var message: String?
+    @State private var showHistory = false
 
     private func startRemoval(_ o: AuditItem) {
         confirming = model.removalPlan(o).map { .remove(o, $0) } ?? .trash(o)
@@ -85,6 +86,14 @@ struct AuditView: View {
             .buttonStyle(.ghost).fixedSize()
             .help("Send redacted flagged items to \(model.provider.title) for triage")
 
+            if !model.auditRuns.isEmpty {
+                Button {
+                    model.refreshHistory()
+                    showHistory = true
+                } label: { ActionLabel("History (\(model.auditRuns.count))", symbol: "clock.arrow.circlepath") }
+                .buttonStyle(.ghost)
+                .help("View saved audit runs and review decisions in local SQLite history")
+            }
             if !model.report.observations.isEmpty {
                 Button {
                     copyText(model.markdownReport())
@@ -107,7 +116,15 @@ struct AuditView: View {
                     }
                 } else {
                     summary
-                    if !model.report.observations.isEmpty {
+                    if !model.auditRuns.isEmpty {
+                Button {
+                    model.refreshHistory()
+                    showHistory = true
+                } label: { ActionLabel("History (\(model.auditRuns.count))", symbol: "clock.arrow.circlepath") }
+                .buttonStyle(.ghost)
+                .help("View saved audit runs and review decisions in local SQLite history")
+            }
+            if !model.report.observations.isEmpty {
                         HStack(spacing: 10) {
                             SearchField(text: $query, prompt: "Filter findings, signals or paths…")
                             OptionToggle(title: "Suspicious only", isOn: $onlySuspicious).disabled(!facets.isEmpty)
@@ -175,6 +192,9 @@ struct AuditView: View {
         }
         .confirmationDialog("Send SIGTERM to \(quitTarget?.title ?? "") (pid \(quitTarget?.pid ?? 0))?", isPresented: dialog(quitTarget != nil)) {
             Button("Quit process", role: .destructive) { if let t = quitTarget { model.quit(t) }; confirming = nil }
+        }
+        .sheet(isPresented: $showHistory) {
+            AuditHistorySheet(runs: model.auditRuns) { showHistory = false }
         }
     }
 
@@ -273,7 +293,8 @@ struct AuditView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Image(systemName: "sparkle").font(.system(size: 10)).foregroundStyle(Theme.secondary)
-                        Text("AI assessment").font(Theme.label).foregroundStyle(Theme.secondary)
+                        Text(model.isCachedVerdict(o) ? "AI assessment (cached from history)" : "AI assessment")
+                            .font(Theme.label).foregroundStyle(Theme.secondary)
                         if !verdict.atRisk.isEmpty, verdict.call != .benign {
                             Text("· at risk: \(verdict.atRisk)").font(Theme.label).foregroundStyle(Theme.secondary)
                         }
@@ -476,5 +497,75 @@ struct RemovalSheet: View {
             .padding(12)
         }
         .frame(width: 520)
+    }
+}
+
+private struct AuditHistorySheet: View {
+    let runs: [StateStore.AuditRunSummary]
+    let close: () -> Void
+    @State private var decisions: [StateStore.ReviewDecision] = StateStore.shared.allReviewDecisions(limit: 40)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Audit & Review History").font(Theme.title).foregroundStyle(Theme.text)
+                    Text("Stored locally in SQLite so rescans diff against prior baselines and reuse unchanged AI verdicts.")
+                        .font(Theme.small).foregroundStyle(Theme.secondary)
+                }
+                Spacer()
+                Button("Done", action: close).keyboardShortcut(.cancelAction)
+            }
+            .padding(16)
+            Hairline()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Past Audit Runs (\(runs.count))").font(Theme.label).foregroundStyle(Theme.tertiary).textCase(.uppercase)
+                        if runs.isEmpty {
+                            Text("No audit runs saved yet.").font(Theme.small).foregroundStyle(Theme.secondary)
+                        } else {
+                            ForEach(runs) { run in
+                                HStack(spacing: 10) {
+                                    Text(run.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                        .font(Theme.mono).foregroundStyle(Theme.text)
+                                    Spacer()
+                                    Text("\(run.totalCount) total").font(Theme.small).foregroundStyle(Theme.secondary)
+                                    if run.highCount > 0 { Pill(text: "\(run.highCount) high", tint: Theme.red) }
+                                    if run.mediumCount > 0 { Pill(text: "\(run.mediumCount) med", tint: Theme.orange) }
+                                    if run.highCount == 0 && run.mediumCount == 0 { Pill(text: "clear", tint: Theme.green) }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                    }
+                    Hairline()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Saved Review Decisions (\(decisions.count))").font(Theme.label).foregroundStyle(Theme.tertiary).textCase(.uppercase)
+                        if decisions.isEmpty {
+                            Text("No review decisions saved yet.").font(Theme.small).foregroundStyle(Theme.secondary)
+                        } else {
+                            ForEach(decisions) { d in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Pill(text: d.decision, tint: d.decision == "confirmed" ? Theme.red : d.decision == "benign" || d.decision == "reviewed" || d.decision == "false_positive" ? Theme.green : Theme.orange, dot: false)
+                                        Text(d.title).font(Theme.small).fontWeight(.medium).lineLimit(1)
+                                        Spacer()
+                                        Text(d.updatedAt.formatted(date: .abbreviated, time: .shortened))
+                                            .font(Theme.mono).foregroundStyle(Theme.tertiary)
+                                    }
+                                    if let r = d.rationale, !r.isEmpty {
+                                        Text(r).font(Theme.small).foregroundStyle(Theme.secondary).lineLimit(2)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .frame(width: 600, height: 460)
     }
 }

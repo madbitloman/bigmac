@@ -11,11 +11,12 @@ struct OverviewView: View {
     @Environment(NetworkModel.self) private var network
     @Environment(AuditModel.self) private var audit
     @Environment(AdBlockModel.self) private var adBlock
+    @Environment(ExtensionsModel.self) private var extensions
     @State private var dismissedFDA = false
     @State private var fullDiskAccess = FS.hasFullDiskAccess
     let open: (Pane) -> Void
 
-    private var scanning: Bool { junk.scanning || apps.scanning || network.mode == .snapshot || audit.scanning }
+    private var scanning: Bool { junk.scanning || apps.scanning || network.mode == .snapshot || audit.scanning || extensions.scanning }
 
     private var hardwareSubtitle: String {
         let chip = stats.chip.isEmpty ? stats.model : stats.chip
@@ -27,10 +28,11 @@ struct OverviewView: View {
         Task { await apps.scan() }
         Task { await network.refresh() }
         Task { await audit.run() }
+        Task { await extensions.scan() }
     }
 
     private func stopAll() {
-        junk.cancelScan(); apps.cancelScan(); audit.cancel()
+        junk.cancelScan(); apps.cancelScan(); audit.cancel(); extensions.cancel()
         if network.mode == .snapshot { network.stop() }
     }
 
@@ -183,6 +185,15 @@ struct OverviewView: View {
                     toolRow(.adBlock, headline: adBlockStatusLabel, headlineColor: adBlockStatusColor, detail: adDetail,
                             action: nil, busy: false) {}
                 }
+                let extHigh = extensions.extensions.filter { extensions.effectiveRisk($0) == .high }.count
+                let extChanged = extensions.extensions.filter(\.hasDrift).count
+                let extHeadline = extensions.lastScan == nil ? "Not scanned"
+                    : extHigh > 0 ? "\(extHigh) high" : extChanged > 0 ? "\(extChanged) changed" : "\(extensions.extensions.count) checked"
+                let extColor = extensions.lastScan == nil ? Theme.secondary : extHigh > 0 ? Theme.red : extChanged > 0 ? Theme.blue : Theme.green
+                let extDetail = extensions.lastScan == nil ? "Analyze Chrome, Safari & Firefox extensions against common issues"
+                    : "\(extensions.extensions.count) extension\(extensions.extensions.count == 1 ? "" : "s")"
+                toolRow(.extensions, headline: extHeadline, headlineColor: extColor, detail: extDetail,
+                        action: "Scan", busy: extensions.scanning) { Task { await extensions.scan() } }
                 toolRow(.clean,
                         headline: junk.results.isEmpty ? "Not scanned" : junk.totalBytes.bytes,
                         headlineColor: junk.results.isEmpty ? Theme.secondary : Theme.text,

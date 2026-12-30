@@ -1,15 +1,31 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The Settings window (BigMac > Settings…, ⌘,): standard tabs of grouped forms, like System Settings.
 struct SettingsView: View {
-    private enum Tab: String, CaseIterable { case general = "General", triage = "AI Triage", jev = "TypeSafe Jev" }
+    private enum Tab: String, CaseIterable {
+        case general = "General"
+        case triage = "AI Triage"
+        case jev = "TypeSafe Jev"
+        case diagnostics = "Diagnostics"
+
+        var symbol: String {
+            switch self {
+            case .general: "gearshape"
+            case .triage: "sparkle"
+            case .jev: "brain"
+            case .diagnostics: "doc.text.magnifyingglass"
+            }
+        }
+    }
     @State private var tab = Tab.general
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 ForEach(Tab.allCases, id: \.self) { item in
                     Button { tab = item } label: {
-                        Label(item.rawValue, systemImage: item == .general ? "gearshape" : item == .triage ? "sparkle" : "brain")
+                        Label(item.rawValue, systemImage: item.symbol)
                             .padding(.horizontal, 12).padding(.vertical, 7)
                             .foregroundStyle(tab == item ? Theme.accent : Theme.text)
                             .background(tab == item ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -21,9 +37,10 @@ struct SettingsView: View {
             case .general: GeneralSettings()
             case .triage: TriageSettings()
             case .jev: JevSettingsTab()
+            case .diagnostics: DiagnosticsSettingsTab()
             }
         }
-        .frame(width: 620)
+        .frame(width: 640)
         .frame(minHeight: 520)
     }
 }
@@ -55,7 +72,7 @@ private struct GeneralSettings: View {
                 HStack(spacing: 12) {
                     CeramicBurgerReliefView(size: 42)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("BigMac \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.3")").font(.headline)
+                        Text("BigMac \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.4")").font(.headline)
                         Text("Local first. No automatic scans or background daemons. Optional AI sends data only when enabled; details are in each AI tab.")
                             .font(Theme.small).foregroundStyle(Theme.secondary)
                     }
@@ -183,5 +200,105 @@ private struct JevSettingsTab: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+private struct DiagnosticsSettingsTab: View {
+    @State private var stats = StateStore.shared.stats()
+    @State private var errors = StateStore.shared.recentErrors(limit: 40)
+    @State private var note: String?
+    @State private var confirmClearHistory = false
+
+    private func reload() {
+        stats = StateStore.shared.stats()
+        errors = StateStore.shared.recentErrors(limit: 40)
+    }
+
+    private func exportReport() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = "BigMac-Diagnostics-\(Int(Date().timeIntervalSince1970)).md"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try AppLog.exportDiagnostics().write(to: url, atomically: true, encoding: .utf8)
+            note = "Exported redacted diagnostic report to \(FS.tildePath(url))."
+        } catch {
+            note = "Could not save report: \(error.localizedDescription)"
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section("Local SQLite State & History") {
+                LabeledContent("Database") {
+                    Text(FS.tildePath(URL(filePath: stats.path))).font(Theme.mono).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                LabeledContent("Size") { Text(stats.sizeBytes.bytes).monospacedDigit() }
+                LabeledContent("Tracked Records") {
+                    Text("\(stats.auditRunCount) audit runs · \(stats.extensionSnapshotCount) extension snapshots · \(stats.blockEventCount) block/action events · \(stats.reviewDecisionCount) reviews")
+                        .font(Theme.small).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    Button("Reveal DB in Finder") { revealInFinder(StateStore.shared.url) }
+                    Button("Reveal Log File") { revealInFinder(AppLog.logFileURL) }
+                        .disabled(!FileManager.default.fileExists(atPath: AppLog.logFileURL.path))
+                    Spacer()
+                    Button("Clear History…", role: .destructive) { confirmClearHistory = true }
+                }
+            }
+
+            Section("Error & Bug Logs (\(errors.count))") {
+                if let note {
+                    Text(note).font(Theme.small).foregroundStyle(Theme.green)
+                }
+                HStack(spacing: 8) {
+                    Button("Copy Bug Report") {
+                        copyText(AppLog.exportDiagnostics())
+                        note = "Copied redacted diagnostic report to clipboard."
+                    }
+                    Button("Export Bug Report…", action: exportReport)
+                    Button("Refresh", action: reload)
+                    Spacer()
+                    Button("Clear Logs") {
+                        StateStore.shared.clearErrorLogs()
+                        reload()
+                        note = "Cleared error logs."
+                    }.disabled(errors.isEmpty)
+                }
+
+                if errors.isEmpty {
+                    Text("No errors or warnings recorded.").font(Theme.small).foregroundStyle(Theme.secondary)
+                } else {
+                    ForEach(errors.prefix(20)) { entry in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Pill(text: entry.level, tint: entry.level == "ERROR" ? Theme.red : entry.level == "WARN" ? Theme.orange : Theme.secondary, dot: false)
+                                Text(entry.subsystem).font(Theme.label).foregroundStyle(Theme.secondary)
+                                Spacer()
+                                Text(entry.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(Theme.mono).foregroundStyle(Theme.tertiary)
+                            }
+                            Text(entry.message).font(Theme.small).foregroundStyle(Theme.text).textSelection(.enabled)
+                            if let ctx = entry.context, !ctx.isEmpty {
+                                Text(ctx).font(Theme.mono).foregroundStyle(Theme.secondary).lineLimit(2).textSelection(.enabled)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear(perform: reload)
+        .confirmationDialog("Clear saved audit, extension, and blocking history?", isPresented: $confirmClearHistory) {
+            Button("Clear History", role: .destructive) {
+                StateStore.shared.clearHistory(keepErrorLogs: true)
+                reload()
+                note = "Cleared local history database."
+            }
+        } message: {
+            Text("Keychain-signed false-positive and trust marks stay intact; saved run history, snapshots, and drift baselines are removed.")
+        }
     }
 }

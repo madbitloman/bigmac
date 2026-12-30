@@ -78,6 +78,10 @@ struct CleanView: View {
             }
         } content: {
             CardColumn {
+                if let err = model.lastError {
+                    Callout(symbol: "exclamationmark.triangle.fill", text: err, tint: Theme.red,
+                            dismiss: { model.lastError = nil })
+                }
                 if let summary = model.lastCleanedSummary {
                     PurgeSweepBanner(summary: summary) { model.lastCleanedSummary = nil }
                 }

@@ -34,6 +34,7 @@ struct BigMacApp: App {
     @State private var audit = AuditModel()
     @State private var stats = SystemStats()
     @State private var adBlock = AdBlockModel()
+    @State private var extensions = ExtensionsModel()
     @State private var navigation = AppNavigation()
 
     var body: some Scene {
@@ -72,5 +73,6 @@ struct BigMacApp: App {
             .environment(audit)
             .environment(stats)
             .environment(adBlock)
+            .environment(extensions)
     }
 }

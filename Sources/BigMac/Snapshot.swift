@@ -17,7 +17,7 @@ enum Snapshot {
         // The ad-blocking pane's one-time notice is remembered in a throwaway domain, never in BigMac's own preferences.
         let jev = JevSettings(useKeychain: false),  // a Keychain prompt would block headless runs
              junk = JunkModel(), duplicates = DuplicatesModel(), apps = AppsModel()
-        let network = NetworkModel(), audit = AuditModel(), stats = SystemStats(), adBlock = AdBlockModel(preferences: UserDefaults(suiteName: "com.bigmac.snapshot")!)
+        let network = NetworkModel(), audit = AuditModel(), stats = SystemStats(), adBlock = AdBlockModel(preferences: UserDefaults(suiteName: "com.bigmac.snapshot")!), extensions = ExtensionsModel()
         audit.triageAfterScan = false
         if arguments.contains("demo") {
             Demo.fill(junk: junk, duplicates: duplicates, apps: apps, network: network, audit: audit)
@@ -44,7 +44,7 @@ enum Snapshot {
             view
                 .environment(navigation)
                 .environment(jev).environment(junk).environment(duplicates).environment(apps)
-                .environment(network).environment(audit).environment(stats).environment(adBlock)
+                .environment(network).environment(audit).environment(stats).environment(adBlock).environment(extensions)
                 .environment(\.colorScheme, dark ? .dark : .light)
         }
         func write(_ rep: NSBitmapImageRep?, _ name: String) {

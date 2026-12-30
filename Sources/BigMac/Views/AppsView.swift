@@ -6,6 +6,7 @@ struct AppsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pending: AppInfo?
     @State private var includeSupportFiles = false
+    @State private var includeLaunchItems = false
     @State private var showAll = false
     @State private var query = ""
     @State private var sort = "Largest"
@@ -27,6 +28,18 @@ struct AppsView: View {
             }
         } content: {
             CardColumn {
+                if let err = model.lastError {
+                    Callout(
+                        symbol: "exclamationmark.triangle.fill",
+                        text: err,
+                        tint: Theme.red,
+                        actionTitle: model.lastErrorDetails != nil ? "Copy Error" : nil,
+                        dismiss: { model.lastError = nil; model.lastErrorDetails = nil },
+                        action: {
+                            if let details = model.lastErrorDetails { copyText(details) }
+                        }
+                    )
+                }
                 if let summary = model.lastUninstalledSummary {
                     PurgeSweepBanner(summary: summary) { model.lastUninstalledSummary = nil }
                 }
@@ -97,6 +110,16 @@ struct AppsView: View {
                     Callout(symbol: "exclamationmark.triangle",
                             text: "Jev flagged this app as a possible driver or dependency. Check before removing.")
                 }
+                if app.needsAdmin || (includeLaunchItems && !app.launchItems.isEmpty) {
+                    Callout(symbol: "lock",
+                            text: "Owned by root or includes system launch items — macOS will ask for your administrator password, then move everything reversibly to Trash.",
+                            tint: Theme.blue)
+                }
+                if AppUninstaller.isRunning(bundleID: app.bundleID) {
+                    Callout(symbol: "app.badge.checkmark",
+                            text: "\(app.name) is currently running and will be quit before removal.",
+                            tint: Theme.orange)
+                }
                 Toggle("Also move \(app.leftovers.count) support file\(app.leftovers.count == 1 ? "" : "s") (\(app.leftoverSize.bytes)) to Trash",
                        isOn: $includeSupportFiles)
                     .toggleStyle(.checkbox).disabled(app.leftovers.isEmpty)
@@ -105,7 +128,17 @@ struct AppsView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(app.leftovers, id: \.self) { Text(FS.tildePath($0)).monoSecondary().textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                         }
-                    }.frame(maxHeight: 180)
+                    }.frame(maxHeight: 130)
+                }
+                if !app.launchItems.isEmpty {
+                    Toggle("Also stop & move \(app.launchItems.count) background launch item\(app.launchItems.count == 1 ? "" : "s") / helper\(app.launchItems.count == 1 ? "" : "s") to Trash",
+                           isOn: $includeLaunchItems)
+                        .toggleStyle(.checkbox)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(app.launchItems, id: \.self) { Text(FS.tildePath($0)).monoSecondary().textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                        }
+                    }.frame(maxHeight: 100)
                 }
                 Text("Everything moves to the Trash and can be restored.").font(Theme.small).foregroundStyle(Theme.secondary)
                 HStack {
@@ -114,8 +147,9 @@ struct AppsView: View {
                     Button {
                         let target = app
                         let removeSupport = includeSupportFiles
+                        let removeLaunch = includeLaunchItems
                         pending = nil
-                        Task { await model.uninstall(target, includeLeftovers: removeSupport) }
+                        Task { await model.uninstall(target, includeLeftovers: removeSupport, includeLaunchItems: removeLaunch) }
                     } label: { ActionLabel("Move to Trash (\((app.size + (includeSupportFiles ? app.leftoverSize : 0)).bytes))") }
                     .buttonStyle(.danger).keyboardShortcut(.defaultAction)
                 }
@@ -172,10 +206,14 @@ struct AppsView: View {
                     .help("Reveal in Finder")
                     .accessibilityLabel("Reveal \(app.name) in Finder")
                     if app.removable {
-                        Button { includeSupportFiles = false; pending = app } label: {
+                        Button {
+                            includeSupportFiles = false
+                            includeLaunchItems = !app.launchItems.isEmpty
+                            pending = app
+                        } label: {
                             Image(systemName: "trash").frame(width: 24, height: 24)
                         }
-                        .help("Uninstall \(app.name)…")
+                        .help(app.needsAdmin ? "Uninstall \(app.name) (needs admin password)…" : "Uninstall \(app.name)…")
                         .accessibilityLabel("Uninstall \(app.name)")
                         .disabled(model.busy)
                     }
@@ -185,7 +223,11 @@ struct AppsView: View {
                 Button("Reveal in Finder") { revealInFinder(app.url) }
                 if app.removable {
                     Divider()
-                    Button("Uninstall \(app.name)…", role: .destructive) { includeSupportFiles = false; pending = app }
+                    Button("Uninstall \(app.name)…", role: .destructive) {
+                        includeSupportFiles = false
+                        includeLaunchItems = !app.launchItems.isEmpty
+                        pending = app
+                    }
                 }
             }
 

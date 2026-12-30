@@ -19,6 +19,7 @@ let package = Package(
                 .linkedFramework("Security"),
                 .linkedFramework("CoreServices"),
                 .linkedFramework("SafariServices"),
+                .linkedLibrary("sqlite3"),
             ]
         )
     ]

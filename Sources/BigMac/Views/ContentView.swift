@@ -10,6 +10,7 @@ enum Pane: String, CaseIterable, Identifiable {
     case duplicates = "Duplicates"
     case apps = "Apps"
     case adBlock = "Ad & Pop-up Blocking"
+    case extensions = "Extensions"
     case network = "Network"
     case audit = "Security"
 
@@ -21,6 +22,7 @@ enum Pane: String, CaseIterable, Identifiable {
         case .duplicates: Palette.user
         case .apps: Palette.ram
         case .adBlock: Palette.cpu
+        case .extensions: Theme.orange
         case .network: Theme.blue
         case .audit: Theme.red
         }
@@ -34,6 +36,7 @@ enum Pane: String, CaseIterable, Identifiable {
         case .duplicates: "square.on.square"
         case .apps: "square.grid.2x2"
         case .adBlock: "hand.raised"
+        case .extensions: "puzzlepiece.extension"
         case .network: "point.3.connected.trianglepath.dotted"
         case .audit: "shield.lefthalf.filled"
         }
@@ -41,7 +44,7 @@ enum Pane: String, CaseIterable, Identifiable {
     var key: KeyEquivalent { KeyEquivalent(Character("\((Pane.allCases.firstIndex(of: self) ?? 0) + 1)")) }
 
     static let cleanup: [Pane] = [.clean, .duplicates, .apps]
-    static let protection: [Pane] = [.adBlock, .network, .audit]
+    static let protection: [Pane] = [.adBlock, .extensions, .network, .audit]
 }
 
 struct PaneFocusKey: FocusedValueKey { typealias Value = Binding<Pane?> }
@@ -85,6 +88,7 @@ struct ContentView: View {
             case .duplicates: DuplicatesView()
             case .apps: AppsView()
             case .adBlock: AdBlockView()
+            case .extensions: ExtensionsView()
             case .network: NetworkView()
             case .audit: AuditView()
             }
@@ -102,6 +106,7 @@ private struct Sidebar: View {
     @Environment(NetworkModel.self) private var network
     @Environment(AuditModel.self) private var audit
     @Environment(AdBlockModel.self) private var adBlock
+    @Environment(ExtensionsModel.self) private var extensions
 
     var body: some View {
         List(selection: $pane) {
@@ -150,6 +155,7 @@ private struct Sidebar: View {
         case .clean: junk.scanning
         case .duplicates: duplicates.scanning
         case .apps: apps.scanning
+        case .extensions: extensions.scanning
         case .audit: audit.scanning
         default: false
         }
@@ -167,6 +173,12 @@ private struct Sidebar: View {
         case .adBlock where adBlock.safariBlocking || adBlock.hosts.installed:
             let partly = adBlock.safariBlocking && (adBlock.blockerEnabled != true || adBlock.webExtensionEnabled != true)
             return Text(partly ? "partly" : "on").foregroundStyle(partly ? Theme.orange : Theme.green)
+        case .extensions where !extensions.extensions.isEmpty:
+            let high = extensions.extensions.filter { extensions.effectiveRisk($0) == .high }.count
+            let changed = extensions.extensions.filter(\.hasDrift).count
+            if high > 0 { return Text("\(high) high").foregroundStyle(Theme.red) }
+            if changed > 0 { return Text("\(changed) changed").foregroundStyle(Theme.blue) }
+            return Text("\(extensions.extensions.count)").foregroundStyle(Theme.secondary)
         case .network where network.running:
             return Text("live").foregroundStyle(Theme.green)
         case .audit where !audit.report.observations.isEmpty:

@@ -10,3 +10,9 @@ build/
 
 # Filled at build time by scripts/fetch-blocker-sources.sh
 Sources/BigMac/AdBlock/Engine/
+
+# Windows .NET build outputs
+windows/*/bin/
+windows/*/obj/
+windows/.vs/
+dist/

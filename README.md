@@ -39,6 +39,21 @@ A small, native Mac cleaner with an ad blocker, a network monitor and a security
 
 Requires macOS 14 or later.
 
+## Windows (v0.3.3+)
+
+BigMac also includes a native `.NET 9` + Avalonia desktop port for Windows 10/11 (`win-x64` and `win-arm64`) under [`windows/`](windows/BigMac.Windows.sln):
+
+- **Overview, Smart Clean, Duplicates & Apps:** scans `%TEMP%`, `Windows\Temp`, browser caches, npm/pip/NuGet/Cargo/Gradle/Yarn/pnpm, crash dumps, old downloads, large files, byte-identical SHA-256 duplicates, and HKLM/HKCU Uninstall registry entries + AppData leftovers. Every deletion moves reversibly to the Windows Recycle Bin (`SHFileOperationW` `FOF_ALLOWUNDO`); system folders, symlinks/junctions, and UNC/device paths are refused.
+- **Ads & Pop-ups + Network & Firewall:** marker-fenced system-wide `%SystemRoot%\System32\drivers\etc\hosts` blocker (SHA-256 verified behind UAC), guided Chrome/Edge/Brave/Vivaldi/Firefox extension install, live TCP/UDP socket risk scoring, and one-click Windows Defender Firewall (`BigMac_Block_*`) IP/CIDR + domain blocking with revert-all.
+- **Security & ARTEX Audit:** checks Defender, UAC, Windows Firewall, and SmartScreen posture, Registry `Run`/`RunOnce`, Startup folders, Scheduled Tasks, proxy/PAC & root CA interception, remote access tools/RDP, multi-browser extensions & Native Messaging hosts, ARTEX MCP/credential/prompt-injection exposure, and MITRE ATT&CK rules.
+
+```sh
+dotnet test windows/BigMac.Tests/BigMac.Tests.csproj     # unit & invariant tests
+dotnet run --project windows/BigMac.App -- --selftest    # quick runtime self-test
+dotnet run --project windows/BigMac.App -- --demo        # launch UI with Windows demo data
+./scripts/build-windows.sh                               # builds dist/BigMac-<v>-win-{x64,arm64}.zip
+```
+
 ## Build from source
 
 ```sh

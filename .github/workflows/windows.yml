@@ -1,0 +1,63 @@
+name: Windows Build & Test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'windows/**'
+      - 'Resources/**'
+      - '.github/workflows/windows.yml'
+  pull_request:
+    paths:
+      - 'windows/**'
+      - 'Resources/**'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Restore & Test
+        run: |
+          dotnet restore windows/BigMac.Windows.sln
+          dotnet test windows/BigMac.Tests/BigMac.Tests.csproj --no-restore --verbosity normal
+
+      - name: Publish win-x64 & win-arm64
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path make-app.sh -Pattern '^VERSION=(.+)$').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          foreach ($rid in @('win-x64', 'win-arm64')) {
+            $out = "build/windows/$rid"
+            dotnet publish windows/BigMac.App/BigMac.App.csproj `
+              -c Release -r $rid --self-contained true `
+              -p:PublishSingleFile=true `
+              -p:IncludeNativeLibrariesForSelfExtract=true `
+              -p:EnableCompressionInSingleFile=true `
+              -p:DebugType=None -p:DebugSymbols=false `
+              -p:Version=$version `
+              -o $out
+
+            if ($rid -eq 'win-x64') {
+              & "$out/BigMac.exe" --selftest
+            }
+
+            Compress-Archive -Path "$out/*" -DestinationPath "dist/BigMac-$version-$rid.zip" -Force
+          }
+          Get-FileHash dist/BigMac-$version-win-*.zip -Algorithm SHA256
+
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bigmac-windows
+          path: dist/BigMac-*-win-*.zip

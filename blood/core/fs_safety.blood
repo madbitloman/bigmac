@@ -1,0 +1,326 @@
+namespace core
+
+pub struct CmdResult {
+    ok: bool,
+    exit_code: i32,
+    stdout: str,
+    stderr: str,
+    timed_out: bool,
+}
+
+pub struct TreeMetrics {
+    bytes: u64,
+    latest_mtime_s: i64,
+    denied: bool,
+    entries: u64,
+}
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? "/Users"
+}
+
+pub fn current_user() -> str needs { std.sys.Env } {
+    std.sys.Env.var("USER") ?? ""
+}
+
+pub fn now_seconds() -> i64 needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    ts.ns / 1000000000
+}
+
+pub fn tilde_path(path: str, home: str) -> str {
+    if !home.is_empty() && path.starts_with(home) {
+        let tail: view str = path[home.len()..path.len()]
+        "~${tail}"
+    } else {
+        path.clone()
+    }
+}
+
+pub fn basename(path: str) -> str {
+    let p = strip_trailing_slash(path)
+    let n = p.len()
+    if n == 0 { return "" }
+    let i = n
+    while i > 0 {
+        i = i - 1
+        if p.byte(i) == 47u8 {
+            let tail: view str = p[(i + 1)..n]
+            return tail.to_owned()
+        }
+    }
+    p
+}
+
+pub fn dirname(path: str) -> str {
+    let p = strip_trailing_slash(path)
+    let n = p.len()
+    if n <= 1 { return "/" }
+    let i = n
+    while i > 0 {
+        i = i - 1
+        if p.byte(i) == 47u8 {
+            if i == 0 { return "/" }
+            let head: view str = p[0..i]
+            return head.to_owned()
+        }
+    }
+    "."
+}
+
+pub fn strip_trailing_slash(path: str) -> str {
+    let n = path.len()
+    while n > 1 && path.byte(n - 1) == 47u8 {
+        n = n - 1
+    }
+    let slice: view str = path[0..n]
+    slice.to_owned()
+}
+
+pub fn path_ext(path: str) -> str {
+    let base = basename(path)
+    let n = base.len()
+    if n == 0 { return "" }
+    let i = n
+    while i > 0 {
+        i = i - 1
+        if base.byte(i) == 46u8 {
+            if i == 0 { return "" }
+            let tail: view str = base[(i + 1)..n]
+            return tail.to_owned()
+        }
+    }
+    ""
+}
+
+/// Protected macOS paths BigMac never deletes, regardless of scanner or user selection.
+pub fn is_protected(path: str, home: str) -> bool {
+    let norm = strip_trailing_slash(std.path.normalize(path))
+    if norm.is_empty() || norm == "/" || (!home.is_empty() && norm == strip_trailing_slash(home)) {
+        return true
+    }
+    let prefixes = [
+        "/System",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/private/var/db",
+        "/Library/Apple",
+        "/Library/Extensions",
+        "/Library/Frameworks",
+    ]
+    for p in prefixes {
+        if norm == p || norm.starts_with("${p}/") {
+            return true
+        }
+    }
+    // Never delete files inside an app bundle, photo library, or Mail store.
+    if norm.contains(".app/") || norm.contains(".photoslibrary/") || norm.contains("/Library/Mail/") {
+        return true
+    }
+    false
+}
+
+/// Verifies that the parent directory of `path` is a real directory (not traversed through an unexpected symlink).
+pub fn parent_is_real(path: str) -> bool needs { std.sys.Fs } {
+    let norm = strip_trailing_slash(std.path.normalize(path))
+    let parent = dirname(norm)
+    let resolved = try { std.sys.Fs.resolve(parent)? } catch { std.sys.IoError { .. } => return false }
+    let r = strip_trailing_slash(resolved)
+    r == parent || r == "/private${parent}" || "/private${r}" == parent
+}
+
+/// True when `path` exists as a real directory (not a symlink) and its parent is real.
+pub fn is_real_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    if !(st.kind is std.sys.FileKind.Dir) {
+        return false
+    }
+    parent_is_real(path)
+}
+
+pub fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn is_in_trash(path: str, home: str) -> bool {
+    let norm = strip_trailing_slash(std.path.normalize(path))
+    let trash = "${strip_trailing_slash(home)}/.Trash"
+    norm.starts_with("${trash}/")
+}
+
+/// Bounded recursive directory sizing (never follows symlinks, propagates `denied` on unreadable subtrees).
+pub fn size_and_mtime(root: str, max_entries: u64 = 50000u64) -> TreeMetrics needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(root)? } catch {
+        std.sys.IoError { .. } => return TreeMetrics { bytes: 0, latest_mtime_s: 0, denied: true, entries: 0 }
+    }
+    let root_mtime = st.modified.ns / 1000000000
+    match st.kind {
+        std.sys.FileKind.Symlink => TreeMetrics { bytes: 0, latest_mtime_s: 0, denied: false, entries: 0 },
+        std.sys.FileKind.File => TreeMetrics { bytes: st.len, latest_mtime_s: root_mtime, denied: false, entries: 1 },
+        std.sys.FileKind.Other => TreeMetrics { bytes: 0, latest_mtime_s: root_mtime, denied: false, entries: 1 },
+        std.sys.FileKind.Dir => {
+            let total: u64 = 0
+            let newest: i64 = root_mtime
+            let denied = false
+            let seen: u64 = 0
+            let stack: Vec<str> = [root.clone()]
+            while !stack.is_empty() && seen < max_entries {
+                let dir = try { stack.pop()? } catch { std.NotFound { .. } => break }
+                let entries = try { std.sys.Fs.list(dir)? } catch {
+                    std.sys.IoError { .. } => {
+                        denied = true
+                        continue
+                    }
+                }
+                for e in entries {
+                    seen = seen + 1
+                    if seen > max_entries { break }
+                    let child = std.path.join(dir, e.name)
+                    match e.kind {
+                        std.sys.FileKind.Symlink => {}
+                        std.sys.FileKind.Dir => {
+                            stack.push(move child)
+                        }
+                        std.sys.FileKind.File => {
+                            let cst = try { std.sys.Fs.stat(child)? } catch {
+                                std.sys.IoError { .. } => {
+                                    denied = true
+                                    continue
+                                }
+                            }
+                            total = total + cst.len
+                            let cm = cst.modified.ns / 1000000000
+                            if cm > newest { newest = cm }
+                        }
+                        std.sys.FileKind.Other => {}
+                    }
+                }
+            }
+            TreeMetrics { bytes: total, latest_mtime_s: newest, denied: denied, entries: seen }
+        }
+    }
+}
+
+/// Runs a subprocess with a hard kill timeout (`timeout_ms`) and clean PATH.
+pub fn run_cmd(program: str, args: Vec<str>, timeout_ms: u64 = 15000u64) -> CmdResult needs { std.sys.Process, std.sys.Fs } {
+    run_cmd_in_dir(program, args, "", timeout_ms)
+}
+
+pub fn run_cmd_in_dir(program: str, args: Vec<str>, cwd: str, timeout_ms: u64 = 15000u64) -> CmdResult needs { std.sys.Process, std.sys.Fs } {
+    let resolved = resolve_program(program)
+    if resolved.is_empty() {
+        return CmdResult { ok: false, exit_code: 127, stdout: "", stderr: "tool not found: ${program}", timed_out: false }
+    }
+    let cmd = std.sys.command(resolved)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if !cwd.is_empty() {
+        std.sys.in_dir(mut cmd, cwd)
+    }
+    if timeout_ms > 0 {
+        std.sys.timeout(mut cmd, timeout_ms * 1000000u64)
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, .. } => {
+            let timed = kind is std.sys.IoKind.TimedOut
+            return CmdResult {
+                ok: false,
+                exit_code: if timed { 124 } else { 1 },
+                stdout: "",
+                stderr: std.sys.IoKind.message(kind),
+                timed_out: timed,
+            }
+        }
+    }
+    let code: i32 = match out.status {
+        std.sys.Exit.Code { code } => code.to_i32(),
+        std.sys.Exit.Signal { number } => 128 + number.to_i32(),
+        std.sys.Exit.Unknown => 1,
+    }
+    CmdResult {
+        ok: code == 0 && !out.timed_out,
+        exit_code: code,
+        stdout: out.stdout,
+        stderr: out.stderr,
+        timed_out: out.timed_out,
+    }
+}
+
+priv fn resolve_program(program: str) -> str needs { std.sys.Fs } {
+    if program.starts_with("/") {
+        return if path_exists(program) { program.clone() } else { "" }
+    }
+    // SIP-protected system directories take precedence over Homebrew/local.
+    let dirs = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"]
+    for d in dirs {
+        let cand = "${d}/${program}"
+        if path_exists(cand) {
+            return cand
+        }
+    }
+    ""
+}
+
+pub fn process_running(name: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let res = run_cmd("/usr/bin/pgrep", ["-x", name.clone()], 5000u64)
+    res.ok
+}
+
+pub fn has_full_disk_access(home: str) -> bool needs { std.sys.Fs } {
+    let tcc = "${home}/Library/Application Support/com.apple.TCC/TCC.db"
+    try {
+        let fd = std.sys.Fs.open(tcc, std.sys.OpenHow.Read)?
+        std.sys.Fs.close(move fd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Reversibly moves `path` into `~/.Trash` (collision-safe). Items already inside `~/.Trash` are permanently removed.
+/// Protected paths and paths reached through symlinked parents are refused.
+pub fn move_to_trash(path: str, home: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if is_protected(path, home) {
+        return "refused: protected system path"
+    }
+    if !parent_is_real(path) {
+        return "refused: a parent folder is a symlink"
+    }
+    if is_in_trash(path, home) {
+        return try {
+            std.sys.Fs.remove_tree(path)?
+            ""
+        } catch {
+            std.sys.IoError { kind, .. } => "could not delete from Trash: ${std.sys.IoKind.message(kind)}",
+        }
+    }
+    let trash_dir = "${strip_trailing_slash(home)}/.Trash"
+    let base = basename(path)
+    let dest = "${trash_dir}/${base}"
+    if path_exists(dest) {
+        let stamp = now_seconds()
+        dest = "${trash_dir}/${base}.${stamp}"
+        let suffix: u64 = 1
+        while path_exists(dest) && suffix < 1000 {
+            dest = "${trash_dir}/${base}.${stamp}.${suffix}"
+            suffix = suffix + 1
+        }
+    }
+    try {
+        std.sys.Fs.rename(path, dest)?
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => std.sys.IoKind.message(kind),
+    }
+}
+
+pub fn shell_quote(s: str) -> str {
+    let escaped = s.replace("'", "'\\''")
+    "'${escaped}'"
+}
+
+pub fn applescript_escape(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"")
+}

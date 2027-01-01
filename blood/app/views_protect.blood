@@ -1,0 +1,568 @@
+namespace app
+
+// MARK: - 1-to-1 Original BigMac Ad Blocking, Browser Extensions, Network, Security Audit & Settings Panes
+
+// MARK: - Ad & Pop-up Blocking Pane (1-to-1 `AdBlockView.swift` — public repo safe)
+
+pub fn draw_adblock(s: AppState, mut v: ui.View<Msg>) {
+    let card = v.style(style_card())
+    let ghost = v.style(style_btn_ghost())
+    let ct = v.style(style_text(14.0, C_TEXT, ui.FACE_SEMIBOLD))
+    let sub = v.style(style_text(12.0, C_SECONDARY))
+    let body = v.style(style_text(13.0, C_TEXT))
+
+    let st_txt = if s.posture.hosts_installed {
+        "${s.posture.hosts_entries} hosts blocked system-wide"
+    } else {
+        "Safari extensions & system-wide /etc/hosts status"
+    }
+    draw_pane_header(mut v, "ad_hdr", "Ad & Pop-up Blocking", st_txt) { mut v =>
+        v.button_styled("ad_ref", "Refresh", ghost, Msg.RefreshPosture)
+    }
+
+    // Drift notice for /etc/hosts if any
+    for d in s.posture.drifts {
+        if d.kind == "hosts.installed" {
+            let call = v.style(style_callout(C_ORANGE))
+            let dt = v.style(style_text(12.5, C_ORANGE, ui.FACE_MEDIUM))
+            v.row("ad_drift", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: call }) { mut v =>
+                v.icon("ad_dic", "exclamationmark.shield", ui.Size { w: 15.0, h: 15.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_ORANGE } })
+                v.text("ad_dtx", d.summary, dt)
+            }
+        }
+    }
+
+    // Safari Card
+    v.col("ad_saf", ui.Box { w: ui.Sizing.Fill, gap: 10.0, style: card }) { mut v =>
+        v.row("ads_h", ui.Box { w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+            v.text("ads_t", "Safari", ct)
+            v.spacer("ads_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+            v.button_styled("ads_open", "Open Safari Extensions Settings", ghost, Msg.OpenSafariExtensions)
+        }
+        v.text("ads_d", "Manage Safari content blockers and web extensions directly in Safari → Settings → Extensions.", sub)
+    }
+
+    // Other Browsers -> links directly to Browser Extensions Audit pane
+    v.col("ad_br", ui.Box { w: ui.Sizing.Fill, gap: 10.0, style: card }) { mut v =>
+        v.row("adb_h", ui.Box { w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+            v.text("adb_t", "Chrome, Firefox & Chromium Browsers", ct)
+            v.spacer("adb_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+            v.button_styled("adb_ext", "Inspect Extensions", ghost, Msg.SelectPane { pane: Pane.Extensions })
+        }
+        v.text("adb_d", "Audit installed browser extensions across Chrome, Brave, Arc, Edge, Firefox and Safari for permission creep, sideloading, and suspicious scripts.", sub)
+    }
+
+    // System-Wide /etc/hosts Card
+    v.col("ad_sys", ui.Box { w: ui.Sizing.Fill, gap: 10.0, style: card }) { mut v =>
+        v.row("ady_h", ui.Box { w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+            v.text("ady_t", "System-Wide (/etc/hosts)", ct)
+            v.spacer("ady_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+            draw_pill_dot(mut v, "ady_st", if s.posture.hosts_installed { "Active" } else { "Off" }, if s.posture.hosts_installed { C_GREEN } else { C_SECONDARY })
+        }
+        if s.posture.hosts_installed {
+            v.text("ady_b", "${s.posture.hosts_entries} ad and tracker domains currently routed to 0.0.0.0 in BigMac's /etc/hosts section.", body)
+        } else {
+            v.text("ady_b", "No BigMac blocklist section is installed in /etc/hosts. BigMac validates drift against local SQLite whenever system-wide blocking is configured.", sub)
+        }
+    }
+}
+
+// MARK: - Browser Extensions Pane (1-to-1 `ExtensionsView.swift`)
+
+pub fn draw_extensions(s: AppState, mut v: ui.View<Msg>) {
+    let card = v.style(style_card())
+    let prim = v.style(style_btn_primary())
+    let ghost = v.style(style_btn_ghost())
+    let sub = v.style(style_text(12.0, C_SECONDARY))
+
+    let high_n = count_ext_high(s)
+    let med_n = count_ext_med(s)
+    let low_n = count_ext_low(s)
+    let chg_n = count_ext_changed(s)
+    let side_n = count_ext_sideloaded(s)
+    let rev_n = count_ext_reviewed(s)
+
+    let status = if s.ext_scanning {
+        "Scanning Chrome, Safari, Firefox and Chromium extensions…"
+    } else if !s.ext_scanned {
+        "Click Scan to analyze installed browser extensions against common security issues."
+    } else {
+        "${s.extensions.len()} extension(s) · ${high_n} high · ${med_n} medium · ${chg_n} changed"
+    }
+
+    draw_pane_header(mut v, "ex_hdr", "Browser Extensions", status) { mut v =>
+        if !s.extensions.is_empty() {
+            v.button_styled("ex_cp", "Copy Report", ghost, Msg.CopyExtReport)
+        }
+        v.button_styled("ex_sc", if s.ext_scanning { "Scanning…" } else { "Scan" }, prim, Msg.ScanExtensions)
+    }
+
+    if !s.ext_scanned {
+        v.col("ex_empty", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: card }) { mut v =>
+            v.icon("ex_eic", "puzzlepiece.extension", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_SECONDARY } })
+            let et = v.style(style_text(15.0, C_TEXT, ui.FACE_SEMIBOLD))
+            v.text("ex_et", "No browser extensions scanned yet", et)
+            v.text("ex_es", "Scans Chrome, Brave, Arc, Edge, Vivaldi, Opera, Firefox and Safari manifests + JavaScript and tracks permission drift in SQLite.", sub)
+            v.button_styled("ex_escan", "Scan", prim, Msg.ScanExtensions)
+        }
+        return
+    }
+
+    // Clickable StatTile Facet Strip (1-to-1 `ExtensionsView`)
+    v.row("ex_tiles", ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: card }) { mut v =>
+        draw_stat_tile(mut v, "et_hi", "High", high_n, C_RED, s.ext_facet == 1u8, Msg.SetExtFacet { f: 1u8 })
+        draw_stat_tile(mut v, "et_md", "Medium", med_n, C_ORANGE, s.ext_facet == 2u8, Msg.SetExtFacet { f: 2u8 })
+        draw_stat_tile(mut v, "et_lo", "Low", low_n, C_YELLOW, s.ext_facet == 3u8, Msg.SetExtFacet { f: 3u8 })
+        draw_stat_tile(mut v, "et_ch", "Changed", chg_n, C_BLUE, s.ext_facet == 4u8, Msg.SetExtFacet { f: 4u8 })
+        draw_stat_tile(mut v, "et_sl", "Sideloaded", side_n, C_ORANGE, s.ext_facet == 5u8, Msg.SetExtFacet { f: 5u8 })
+        draw_stat_tile(mut v, "et_rv", "Reviewed", rev_n, C_GREEN, s.ext_facet == 6u8, Msg.SetExtFacet { f: 6u8 })
+    }
+
+    // Search + Flagged Only Bar
+    v.row("ex_fbar", ui.Box { w: ui.Sizing.Fill, gap: 8.0, align: ui.Align.Center }) { mut v =>
+        draw_search_field(mut v, "ex_q", "Search extensions, permissions, issues…", s.ext_query, |move q| Msg.SetExtQuery { q: move q })
+        v.button_styled("ex_fl", if s.ext_only_flagged { "Flagged only ✓" } else { "Flagged only" }, ghost, Msg.ToggleExtFlagged)
+        if s.ext_facet != 0u8 || !s.ext_query.is_empty() || s.ext_only_flagged {
+            v.button_styled("ex_clr", "Clear filters", ghost, Msg.ClearExtFilters)
+        }
+    }
+
+    // Extension List Card
+    let name_st = v.style(style_text(13.0, C_TEXT, ui.FACE_MEDIUM))
+    let ver_st = v.style(style_text(11.0, C_TERTIARY))
+    let mono = v.style(style_text(11.5, C_TERTIARY, ui.FACE_MONO))
+    let tag_chg = v.style(style_tag_solid(C_BLUE))
+    let tag_sl = v.style(style_tag_solid(C_ORANGE))
+
+    v.col("ex_list", ui.Box { w: ui.Sizing.Fill, gap: 4.0, style: card }) { mut v =>
+        let shown: u64 = 0
+        let i: u64 = 0
+        while i < s.extensions.len() && shown < 80 {
+            let ex = s.extensions[i]
+            if ext_matches_filter(s, ex) {
+                shown = shown + 1
+                let eff = if ex.reviewed { core.RiskLevel.None } else { ex.risk }
+                let is_exp = s.ext_expanded.contains(ex.id)
+                let rst = v.style(style_row(is_exp))
+                v.col("exw_${i}", ui.Box { w: ui.Sizing.Fill, gap: 4.0 }) { mut v =>
+                    v.row("exr_${i}", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: rst }) { mut v =>
+                        v.on_click(Msg.ToggleExtExpand { id: ex.id.clone() })
+                        v.describe(0u8, ex.name)
+                        draw_dot(mut v, "exd_${i}", risk_color(eff), 7.0)
+                        v.col("exc_${i}", ui.Box { w: ui.Sizing.Fill, gap: 1.5 }) { mut v =>
+                            v.row("exnt_${i}", ui.Box { w: ui.Sizing.Hug, gap: 6.0, align: ui.Align.Center }) { mut v =>
+                                v.text("exn_${i}", ex.name, name_st)
+                                v.text("exv_${i}", "v${ex.version}", ver_st)
+                                v.text("exb_${i}", "${ex.browser} · ${ex.profile}", ver_st)
+                            }
+                            let summary = if !ex.issues.is_empty() {
+                                "${ex.issues.len()} issue(s): ${ex.issues[0].title}"
+                            } else {
+                                "${ex.permissions.len()} permission(s) · ${ex.hosts.len()} host scope(s)"
+                            }
+                            v.text("exs_${i}", summary, sub)
+                        }
+                        if !ex.drift.is_empty() { v.text("exch_${i}", "Changed", tag_chg) }
+                        if ex.source == "Sideloaded" { v.text("exsl_${i}", "Sideloaded", tag_sl) }
+                        draw_pill_dot(mut v, "exp_${i}", if ex.reviewed { "Reviewed" } else { core.risk_label(eff) }, risk_color(eff))
+                        v.button_styled("exrv_${i}", if ex.reviewed { "Unreview" } else { "Mark reviewed" }, ghost, Msg.ToggleExtReviewed { idx: i })
+                        draw_icon_btn(mut v, "exop_${i}", "arrow.up.right.square", C_SECONDARY, Msg.OpenBrowser { browser: ex.browser.clone() })
+                    }
+                    if is_exp {
+                        draw_hairline(mut v, "exhl_${i}")
+                        v.text("expth_${i}", "Path: ${core.tilde_path(ex.path, s.home)}", mono)
+                        if !ex.permissions.is_empty() {
+                            v.text("experm_${i}", "Permissions: ${std.text.join(ex.permissions, ", ")}", sub)
+                        }
+                        if !ex.hosts.is_empty() {
+                            v.text("exhst_${i}", "Hosts: ${std.text.join(ex.hosts, ", ")}", sub)
+                        }
+                        let ii: u64 = 0
+                        while ii < ex.issues.len() && ii < 6 {
+                            let iss = ex.issues[ii]
+                            let ist = v.style(style_text(12.0, risk_color(iss.severity)))
+                            v.text("exis_${i}_${ii}", "• [${iss.code}] ${iss.title} — ${iss.remediation}", ist)
+                            ii = ii + 1
+                        }
+                        let di: u64 = 0
+                        while di < ex.drift.len() && di < 4 {
+                            let dst = v.style(style_text(12.0, C_BLUE))
+                            v.text("exdr_${i}_${di}", "Δ Drift: ${ex.drift[di]}", dst)
+                            di = di + 1
+                        }
+                    }
+                }
+            }
+            i = i + 1
+        }
+        if shown == 0 {
+            v.text("ex_nomatch", "No extensions match these filters.", sub)
+        }
+    }
+}
+
+priv fn ext_matches_filter(s: AppState, ex: core.ExtensionEntry) -> bool {
+    if !s.ext_query.is_empty() {
+        let hit = core.str_contains_ci(ex.name, s.ext_query)
+            || core.str_contains_ci(ex.browser, s.ext_query)
+            || core.str_contains_ci(ex.ext_id, s.ext_query)
+        if !hit { return false }
+    }
+    let eff = if ex.reviewed { core.RiskLevel.None } else { ex.risk }
+    if s.ext_facet == 1u8 { return eff is core.RiskLevel.High }
+    if s.ext_facet == 2u8 { return eff is core.RiskLevel.Medium }
+    if s.ext_facet == 3u8 { return eff is core.RiskLevel.Low }
+    if s.ext_facet == 4u8 { return !ex.drift.is_empty() }
+    if s.ext_facet == 5u8 { return ex.source == "Sideloaded" }
+    if s.ext_facet == 6u8 { return ex.reviewed }
+    if s.ext_only_flagged {
+        return core.risk_rank(eff) >= 2 || !ex.drift.is_empty()
+    }
+    true
+}
+
+// MARK: - Network Pane (1-to-1 `NetworkView.swift`)
+
+pub fn draw_network(s: AppState, mut v: ui.View<Msg>) {
+    let card = v.style(style_card())
+    let prim = v.style(style_btn_primary())
+    let ghost = v.style(style_btn_ghost())
+    let danger = v.style(style_btn_danger())
+    let sub = v.style(style_text(12.0, C_SECONDARY))
+    let body = v.style(style_text(12.5, C_TEXT))
+    let mono = v.style(style_text(11.5, C_SECONDARY, ui.FACE_MONO))
+
+    let status = if !s.net_scanned {
+        "Inspect live outbound & listening sockets, macOS firewall posture, and pf IP blocks."
+    } else if s.net_live {
+        "${s.sockets.len()} active sockets · watching live (2s)"
+    } else {
+        "${s.sockets.len()} active sockets"
+    }
+    draw_pane_header(mut v, "nw_hdr", "Network", status) { mut v =>
+        v.button_styled("nw_live", if s.net_live { "Stop Live" } else { "Watch Live" }, if s.net_live { danger } else { ghost }, Msg.ToggleNetLive)
+        v.button_styled("nw_sc", if s.net_in_flight { "Scanning…" } else { "Snapshot" }, prim, Msg.ScanNetwork)
+    }
+
+    // Compact `firewallStrip` Card (expands Firewall Settings drawer on demand — 1-to-1 `NetworkView.firewallStrip`)
+    let fw_on = s.posture.firewall_enabled is Option.Some(true)
+    let st_on = s.posture.stealth_enabled is Option.Some(true)
+    let fw_txt = match s.posture.firewall_enabled { Option.Some(true) => "On", Option.Some(false) => "Off", Option.None => "Unknown" }
+    let st_txt = match s.posture.stealth_enabled { Option.Some(true) => "On", Option.Some(false) => "Off", Option.None => "Unknown" }
+    let fw_tint = if s.posture.firewall_enabled is Option.None { C_SECONDARY } else if fw_on && st_on { C_GREEN } else { C_ORANGE }
+
+    v.col("nw_fw", ui.Box { w: ui.Sizing.Fill, gap: 10.0, style: card }) { mut v =>
+        v.row("nwf_top", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center }) { mut v =>
+            v.icon("nwf_ic", if fw_on && st_on { "checkmark.shield.fill" } else { "shield.lefthalf.filled" }, ui.Size { w: 15.0, h: 15.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: fw_tint } })
+            v.text("nwf_tx", "Firewall: ${fw_txt} · Stealth: ${st_txt} · Scrub: ${if s.posture.pf_scrub { "On" } else { "Off" }} · Blocked IPs: ${s.posture.blocked_ips.len()}", body)
+            v.spacer("nwf_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+            if !fw_on || !st_on {
+                v.button_styled("nwf_en", "Enable Firewall & Stealth", ghost, Msg.ApplyFirewallStealth)
+            }
+            v.button_styled("nwf_tg", if s.net_show_fw { "Hide settings" } else { "Firewall settings" }, ghost, Msg.ToggleNetFirewallDrawer)
+        }
+        if !s.posture.drifts.is_empty() {
+            let dr_st = v.style(style_text(12.0, C_ORANGE))
+            let di: u64 = 0
+            while di < s.posture.drifts.len() {
+                v.text("nwf_dr_${di}", "Drift: ${s.posture.drifts[di].summary}", dr_st)
+                di = di + 1
+            }
+        }
+        if s.net_show_fw {
+            draw_hairline(mut v, "nwf_hl")
+            v.row("nwf_facts", ui.Box { w: ui.Sizing.Fill, gap: 20.0 }) { mut v =>
+                draw_fact(mut v, "ff_fw", "Application Firewall", fw_txt)
+                draw_fact(mut v, "ff_st", "Stealth Mode", if st_on { "On (drops scans)" } else { st_txt })
+                draw_fact(mut v, "ff_pf", "Packet Scrub (pf)", if s.posture.pf_scrub { "Active" } else { "Off" })
+            }
+            v.row("nwf_add", ui.Box { w: ui.Sizing.Fill, gap: 8.0, align: ui.Align.Center }) { mut v =>
+                draw_search_field(mut v, "nwf_ip", "Block IP or CIDR in pf (e.g. 203.0.113.45)…", s.net_block_ip_input, |move txt| Msg.SetNetBlockIP { ip: move txt })
+                v.button_styled("nwf_blk", "Block IP…", ghost, Msg.SubmitBlockIP)
+            }
+            if !s.posture.blocked_ips.is_empty() {
+                let chip = v.style(style_tag_solid(C_RED))
+                v.row("nwf_ips", ui.Box { w: ui.Sizing.Fill, gap: 6.0 }) { mut v =>
+                    let bi: u64 = 0
+                    while bi < s.posture.blocked_ips.len() && bi < 12 {
+                        let ip = s.posture.blocked_ips[bi]
+                        v.row("bip_${bi}", ui.Box { w: ui.Sizing.Hug, gap: 4.0, align: ui.Align.Center, style: chip }) { mut v =>
+                            v.text("bipt_${bi}", ip, mono)
+                            draw_icon_btn(mut v, "bipx_${bi}", "xmark.circle.fill", C_SECONDARY, Msg.UnblockIP { ip: ip.clone() })
+                        }
+                        bi = bi + 1
+                    }
+                }
+            }
+        }
+    }
+
+    // Scope Segmented Control + Search + Flagged Only
+    let seg_wrap = v.style(ui.Style { bg: Option.Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.035)), radius: 7.0, pad: pad_all(3.0) })
+    v.row("nw_bar", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center }) { mut v =>
+        v.row("nw_segs", ui.Box { w: ui.Sizing.Hug, gap: 2.0, style: seg_wrap }) { mut v =>
+            let s0 = v.style(style_seg(s.net_scope == 0u8))
+            let s1 = v.style(style_seg(s.net_scope == 1u8))
+            v.button_styled("ns_out", "Outbound", s0, Msg.SetNetScope { scope: 0u8 })
+            v.button_styled("ns_lis", "Listening", s1, Msg.SetNetScope { scope: 1u8 })
+        }
+        draw_search_field(mut v, "nw_q", "Filter process, PID, IP or port…", s.net_query, |move q| Msg.SetNetQuery { q: move q })
+        v.button_styled("nw_fl", if s.net_only_flagged { "Flagged only ✓" } else { "Flagged only" }, ghost, Msg.ToggleNetFlagged)
+    }
+
+    // Sockets Table Card
+    v.col("nw_list", ui.Box { w: ui.Sizing.Fill, gap: 3.0, style: card }) { mut v =>
+        if !s.net_scanned {
+            v.text("nw_e", "Click Snapshot or Watch Live to inspect active network connections.", sub)
+        } else {
+            let name_st = v.style(style_text(13.0, C_TEXT, ui.FACE_MEDIUM))
+            let shown: u64 = 0
+            let i: u64 = 0
+            while i < s.sockets.len() && shown < 80 {
+                let c = s.sockets[i]
+                let scope_ok = if s.net_scope == 0u8 { !c.is_listening } else { c.is_listening }
+                let q_ok = if s.net_query.is_empty() {
+                    true
+                } else {
+                    core.str_contains_ci(c.command, s.net_query) || core.str_contains_ci(c.endpoint, s.net_query) || c.pid.contains(s.net_query)
+                }
+                let fl_ok = !s.net_only_flagged || core.risk_rank(c.risk) >= 1
+                if scope_ok && q_ok && fl_ok {
+                    shown = shown + 1
+                    let rst = v.style(style_row(false))
+                    v.row("nwr_${i}", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: rst }) { mut v =>
+                        draw_dot(mut v, "nwd_${i}", risk_color(c.risk), 6.5)
+                        v.col("nwc_${i}", ui.Box { w: ui.Sizing.Fill, gap: 1.0 }) { mut v =>
+                            v.text("nwn_${i}", "${c.command} (PID ${c.pid}) · ${c.proto}", name_st)
+                            v.text("nwe_${i}", c.endpoint, mono)
+                        }
+                        if !c.signal.is_empty() {
+                            draw_pill_dot(mut v, "nws_${i}", c.signal, risk_color(c.risk))
+                        }
+                        draw_icon_btn(mut v, "nwk_${i}", "xmark.circle", C_SECONDARY, Msg.KillProcess { pid: c.pid.clone() })
+                    }
+                }
+                i = i + 1
+            }
+            if shown == 0 {
+                v.text("nw_none", "No connections match these filters.", sub)
+            }
+        }
+    }
+}
+
+// MARK: - Security Audit Pane (1-to-1 `AuditView.swift`)
+
+pub fn draw_audit(s: AppState, mut v: ui.View<Msg>) {
+    let card = v.style(style_card())
+    let prim = v.style(style_btn_primary())
+    let ghost = v.style(style_btn_ghost())
+    let sub = v.style(style_text(12.0, C_SECONDARY))
+
+    let hi_n: u64 = 0
+    let md_n: u64 = 0
+    let lo_n: u64 = 0
+    let ok_n: u64 = 0
+    let dis_n: u64 = 0
+    for f in s.audit_findings {
+        if s.audit_dismissed.contains(f.id) {
+            dis_n = dis_n + 1
+        } else {
+            match f.severity {
+                core.RiskLevel.High => { hi_n = hi_n + 1 }
+                core.RiskLevel.Medium => { md_n = md_n + 1 }
+                core.RiskLevel.Low => { lo_n = lo_n + 1 }
+                core.RiskLevel.None => { ok_n = ok_n + 1 }
+            }
+        }
+    }
+
+    let status = if s.audit_scanning {
+        "Running read-only security sweep…"
+    } else if !s.audit_scanned {
+        "Read-only sweep for persistence, firewall posture, SSH/AWS credentials, and browser extensions."
+    } else {
+        "${s.audit_findings.len()} observations · ${hi_n} high · ${md_n} medium"
+    }
+
+    draw_pane_header(mut v, "au_hdr", "Security Audit", status) { mut v =>
+        if !s.audit_runs.is_empty() {
+            v.button_styled("au_hist", "History (${s.audit_runs.len()})", ghost, Msg.ToggleAuditHistory)
+        }
+        if !s.audit_findings.is_empty() {
+            v.button_styled("au_cp", "Copy Report", ghost, Msg.CopyBugReport)
+        }
+        v.button_styled("au_run", if s.audit_scanning { "Auditing…" } else { "Run audit" }, prim, Msg.ScanAudit)
+    }
+
+    if s.audit_show_history && !s.audit_runs.is_empty() {
+        let ct = v.style(style_text(14.0, C_TEXT, ui.FACE_SEMIBOLD))
+        let mono = v.style(style_text(11.5, C_SECONDARY, ui.FACE_MONO))
+        v.col("au_hcard", ui.Box { w: ui.Sizing.Fill, gap: 6.0, style: card }) { mut v =>
+            v.text("auh_t", "Saved Audit Runs (SQLite)", ct)
+            let ri: u64 = 0
+            while ri < s.audit_runs.len() && ri < 10 {
+                let r = s.audit_runs[ri]
+                v.text("auhr_${ri}", "Run #${r.id} · total=${r.total_count} · high=${r.high_count} · medium=${r.medium_count} · low=${r.low_count}", mono)
+                ri = ri + 1
+            }
+        }
+    }
+
+    if !s.audit_scanned {
+        v.col("au_empty", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: card }) { mut v =>
+            v.icon("au_eic", "shield.lefthalf.filled", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_SECONDARY } })
+            let et = v.style(style_text(15.0, C_TEXT, ui.FACE_SEMIBOLD))
+            v.text("au_et", "No audit yet", et)
+            v.text("au_es", "A read-only sweep for persistence, firewall posture, credential exposure, and browser extensions.", sub)
+            v.button_styled("au_escan", "Run audit", prim, Msg.ScanAudit)
+        }
+        return
+    }
+
+    // Clickable Severity StatTile Strip
+    v.row("au_tiles", ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: card }) { mut v =>
+        draw_stat_tile(mut v, "at_hi", "High", hi_n, C_RED, s.audit_facet == 1u8, Msg.SetAuditFacet { f: 1u8 })
+        draw_stat_tile(mut v, "at_md", "Medium", md_n, C_ORANGE, s.audit_facet == 2u8, Msg.SetAuditFacet { f: 2u8 })
+        draw_stat_tile(mut v, "at_lo", "Low", lo_n, C_YELLOW, s.audit_facet == 3u8, Msg.SetAuditFacet { f: 3u8 })
+        draw_stat_tile(mut v, "at_ok", "Clean", ok_n, C_GREEN, s.audit_facet == 4u8, Msg.SetAuditFacet { f: 4u8 })
+        draw_stat_tile(mut v, "at_ds", "Dismissed", dis_n, C_SECONDARY, s.audit_facet == 5u8, Msg.SetAuditFacet { f: 5u8 })
+    }
+
+    // Filter Bar
+    v.row("au_fbar", ui.Box { w: ui.Sizing.Fill, gap: 8.0, align: ui.Align.Center }) { mut v =>
+        draw_search_field(mut v, "au_q", "Filter findings, signals or paths…", s.audit_query, |move q| Msg.SetAuditQuery { q: move q })
+        v.button_styled("au_so", if s.audit_only_suspicious { "Suspicious only ✓" } else { "Suspicious only" }, ghost, Msg.ToggleAuditSuspicious)
+        if s.audit_facet != 0u8 || !s.audit_query.is_empty() {
+            v.button_styled("au_clr", "Clear filters", ghost, Msg.ClearAuditFilters)
+        }
+    }
+
+    // Findings Card
+    let title_st = v.style(style_text(13.0, C_TEXT, ui.FACE_MEDIUM))
+    let kind_st = v.style(style_text(11.0, C_TERTIARY, ui.FACE_MEDIUM))
+    let tag_new = v.style(style_tag_solid(C_BLUE))
+    v.col("au_list", ui.Box { w: ui.Sizing.Fill, gap: 4.0, style: card }) { mut v =>
+        let shown: u64 = 0
+        let i: u64 = 0
+        while i < s.audit_findings.len() && shown < 80 {
+            let f = s.audit_findings[i]
+            if audit_matches_filter(s, f) {
+                shown = shown + 1
+                let is_dis = s.audit_dismissed.contains(f.id)
+                let rst = v.style(style_row(false))
+                v.row("aur_${i}", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: rst }) { mut v =>
+                    draw_dot(mut v, "aud_${i}", if is_dis { C_TERTIARY } else { risk_color(f.severity) }, 7.0)
+                    v.col("auc_${i}", ui.Box { w: ui.Sizing.Fill, gap: 1.5 }) { mut v =>
+                        v.row("aut_${i}", ui.Box { w: ui.Sizing.Hug, gap: 6.0, align: ui.Align.Center }) { mut v =>
+                            v.text("aun_${i}", f.title, title_st)
+                            v.text("auk_${i}", f.kind, kind_st)
+                        }
+                        v.text("audet_${i}", f.detail, sub)
+                    }
+                    if f.is_new { v.text("aunw_${i}", "NEW", tag_new) }
+                    v.button_styled("audis_${i}", if is_dis { "Restore" } else { "Dismiss" }, ghost, Msg.ToggleAuditDismiss { idx: i })
+                    if f.path.starts_with("/") {
+                        draw_icon_btn(mut v, "aufd_${i}", "folder", C_SECONDARY, Msg.RevealInFinder { path: f.path.clone() })
+                    }
+                }
+            }
+            i = i + 1
+        }
+        if shown == 0 {
+            v.text("au_nomatch", "No findings match these filters.", sub)
+        }
+    }
+}
+
+priv fn audit_matches_filter(s: AppState, f: core.AuditFinding) -> bool {
+    if !s.audit_query.is_empty() {
+        if !core.str_contains_ci(f.title, s.audit_query) && !core.str_contains_ci(f.detail, s.audit_query) && !core.str_contains_ci(f.kind, s.audit_query) {
+            return false
+        }
+    }
+    let is_dis = s.audit_dismissed.contains(f.id)
+    if s.audit_facet == 5u8 { return is_dis }
+    if is_dis { return false }
+    if s.audit_facet == 1u8 { return f.severity is core.RiskLevel.High }
+    if s.audit_facet == 2u8 { return f.severity is core.RiskLevel.Medium }
+    if s.audit_facet == 3u8 { return f.severity is core.RiskLevel.Low }
+    if s.audit_facet == 4u8 { return f.severity is core.RiskLevel.None }
+    if s.audit_only_suspicious { return core.risk_rank(f.severity) >= 1 }
+    true
+}
+
+// MARK: - Settings & Diagnostics Pane (opened from bottom-left sidebar gear, 1-to-1 `SettingsView`)
+
+pub fn draw_settings(s: AppState, mut v: ui.View<Msg>) {
+    let card = v.style(style_card())
+    let prim = v.style(style_btn_primary())
+    let ghost = v.style(style_btn_ghost())
+    let danger = v.style(style_btn_danger())
+    let ct = v.style(style_text(14.0, C_TEXT, ui.FACE_SEMIBOLD))
+    let sub = v.style(style_text(12.0, C_SECONDARY))
+    let mono = v.style(style_text(11.5, C_SECONDARY, ui.FACE_MONO))
+
+    draw_pane_header(mut v, "dg_hdr", "Settings & Diagnostics", "Local-first configuration, permissions, and redacted SQLite telemetry.") { mut v =>
+        v.button_styled("dg_rf", "Refresh", ghost, Msg.RefreshDiagnostics)
+        v.button_styled("dg_cp", "Copy Redacted Bug Report", prim, Msg.CopyBugReport)
+        v.button_styled("dg_cl", "Clear Logs", danger, Msg.ClearErrorLogs)
+    }
+
+    // Permissions & About Card
+    v.col("dg_perm", ui.Box { w: ui.Sizing.Fill, gap: 10.0, style: card }) { mut v =>
+        v.row("dgp_h", ui.Box { w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+            v.text("dgp_t", "Full Disk Access", ct)
+            v.spacer("dgp_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+            draw_pill_dot(mut v, "dgp_p", if s.has_fda { "Granted" } else { "Not granted" }, if s.has_fda { C_GREEN } else { C_ORANGE })
+            v.button_styled("dgp_go", "Open System Settings", ghost, Msg.OpenFDASettings)
+        }
+        v.text("dgp_d", "Unlocks protected caches, Mail data and restricted folders for a more complete scan. BigMac runs locally in Blood with zero telemetry.", sub)
+    }
+
+    // SQLite Store Metrics Card
+    v.col("dg_db", ui.Box { w: ui.Sizing.Fill, gap: 10.0, style: card }) { mut v =>
+        v.text("dgb_t", "Local SQLite Database (bsqlite)", ct)
+        v.text("dgb_p", core.tilde_path(s.db_path, s.home), mono)
+        v.row("dgb_st", ui.Box { w: ui.Sizing.Fill, gap: 24.0 }) { mut v =>
+            draw_big_stat(mut v, "dbs_sz", "DB Size", core.format_bytes(s.db_stats.size_bytes), C_TEXT, Option.None)
+            draw_big_stat(mut v, "dbs_er", "Errors", "${s.db_stats.error_count}", if s.db_stats.error_count > 0 { C_RED } else { C_TEXT }, Option.None)
+            draw_big_stat(mut v, "dbs_ev", "Block Events", "${s.db_stats.event_count}", C_TEXT, Option.None)
+            draw_big_stat(mut v, "dbs_au", "Audit Runs", "${s.db_stats.audit_runs}", C_TEXT, Option.None)
+            draw_big_stat(mut v, "dbs_ex", "Ext Snapshots", "${s.db_stats.ext_snapshots}", C_TEXT, Option.None)
+        }
+    }
+
+    // Recent Error Logs
+    v.col("dg_errs", ui.Box { w: ui.Sizing.Fill, gap: 6.0, style: card }) { mut v =>
+        v.text("dge_t", "Recent Error & Warning Logs (${s.recent_errors.len()})", ct)
+        if s.recent_errors.is_empty() {
+            v.text("dge_n", "No errors recorded.", sub)
+        } else {
+            let i: u64 = 0
+            while i < s.recent_errors.len() && i < 20 {
+                let e = s.recent_errors[i]
+                let ec = if e.level == "ERROR" { C_RED } else { C_ORANGE }
+                let es = v.style(style_text(11.5, ec, ui.FACE_MONO))
+                v.text("dger_${i}", "[${e.level}] [${e.subsystem}] ${e.message}", es)
+                i = i + 1
+            }
+        }
+    }
+
+    // Recent Action & Blocking History
+    v.col("dg_evs", ui.Box { w: ui.Sizing.Fill, gap: 6.0, style: card }) { mut v =>
+        v.text("dgv_t", "Recent Action & Blocking History (${s.recent_events.len()})", ct)
+        if s.recent_events.is_empty() {
+            v.text("dgv_n", "No events recorded yet.", sub)
+        } else {
+            let i: u64 = 0
+            while i < s.recent_events.len() && i < 20 {
+                let ev = s.recent_events[i]
+                let st_lbl = if ev.succeeded { "ok" } else { "failed" }
+                v.text("dgvr_${i}", "[${ev.kind}] ${ev.action} ${ev.target} — ${ev.detail} (${st_lbl})", mono)
+                i = i + 1
+            }
+        }
+    }
+}

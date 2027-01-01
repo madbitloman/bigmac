@@ -16,3 +16,11 @@ windows/*/bin/
 windows/*/obj/
 windows/.vs/
 dist/
+
+# Blood build & generated texture caches
+blood/.blood/
+blood/bigmac-blood
+blood/assets/*.rgba
+promo/assets/exr/
+promo/assets/plates/
+promo/assets/*.wav

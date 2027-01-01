@@ -1,0 +1,375 @@
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum RiskLevel {
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+pub fn risk_rank(r: RiskLevel) -> i64 {
+    match r {
+        RiskLevel.None => 0,
+        RiskLevel.Low => 1,
+        RiskLevel.Medium => 2,
+        RiskLevel.High => 3,
+    }
+}
+
+pub fn risk_from_rank(v: i64) -> RiskLevel {
+    if v >= 3 {
+        RiskLevel.High
+    } else if v == 2 {
+        RiskLevel.Medium
+    } else if v == 1 {
+        RiskLevel.Low
+    } else {
+        RiskLevel.None
+    }
+}
+
+pub fn risk_max(a: RiskLevel, b: RiskLevel) -> RiskLevel {
+    if risk_rank(a) >= risk_rank(b) { a } else { b }
+}
+
+pub fn risk_label(r: RiskLevel) -> str {
+    match r {
+        RiskLevel.None => "OK",
+        RiskLevel.Low => "Low",
+        RiskLevel.Medium => "Medium",
+        RiskLevel.High => "High",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum CleanCategory {
+    UserCaches,
+    Logs,
+    XcodeCaches,
+    XcodeArchives,
+    PackageCaches,
+    Docker,
+    Worktrees,
+    LocalDatabases,
+    Trash,
+    Screenshots,
+    OldDownloads,
+    LargeFiles,
+}
+
+pub fn all_clean_categories() -> Vec<CleanCategory> {
+    [
+        CleanCategory.XcodeCaches,
+        CleanCategory.XcodeArchives,
+        CleanCategory.PackageCaches,
+        CleanCategory.Docker,
+        CleanCategory.Worktrees,
+        CleanCategory.LocalDatabases,
+        CleanCategory.UserCaches,
+        CleanCategory.Logs,
+        CleanCategory.Trash,
+        CleanCategory.Screenshots,
+        CleanCategory.OldDownloads,
+        CleanCategory.LargeFiles,
+    ]
+}
+
+pub fn category_title(c: CleanCategory) -> str {
+    match c {
+        CleanCategory.UserCaches => "App caches",
+        CleanCategory.Logs => "Logs & crash reports",
+        CleanCategory.XcodeCaches => "Xcode & dev caches",
+        CleanCategory.XcodeArchives => "Xcode archives & simulators",
+        CleanCategory.PackageCaches => "Package manager caches",
+        CleanCategory.Docker => "Docker (containers, images & disk)",
+        CleanCategory.Worktrees => "Git worktrees & repo builds",
+        CleanCategory.LocalDatabases => "Local databases",
+        CleanCategory.Trash => "Trash",
+        CleanCategory.Screenshots => "Screenshots & recordings",
+        CleanCategory.OldDownloads => "Old downloads (90+ days)",
+        CleanCategory.LargeFiles => "Large files (500 MB+)",
+    }
+}
+
+pub fn category_symbol(c: CleanCategory) -> str {
+    match c {
+        CleanCategory.UserCaches => "archivebox",
+        CleanCategory.Logs => "doc.text",
+        CleanCategory.XcodeCaches => "hammer",
+        CleanCategory.XcodeArchives => "shippingbox",
+        CleanCategory.PackageCaches => "cube.box",
+        CleanCategory.Docker => "shippingbox.fill",
+        CleanCategory.Worktrees => "arrow.triangle.branch",
+        CleanCategory.LocalDatabases => "cylinder",
+        CleanCategory.Trash => "trash",
+        CleanCategory.Screenshots => "camera.viewfinder",
+        CleanCategory.OldDownloads => "arrow.down.circle",
+        CleanCategory.LargeFiles => "externaldrive",
+    }
+}
+
+pub fn format_pct(v: f32) -> str {
+    let clamped = if v < 0.0 { 0.0 } else if v > 100.0 { 100.0 } else { v }
+    let rounded = (clamped + 0.5).to_u64()
+    "${rounded}%"
+}
+
+pub fn format_memory_bytes(b: u64) -> str {
+    let gb_x10 = (b * 10u64) / 1073741824u64
+    if gb_x10 >= 10u64 {
+        let w = gb_x10 / 10u64
+        let f = gb_x10 % 10u64
+        "${w}.${f} GB"
+    } else {
+        let mb = b / 1048576u64
+        "${mb} MB"
+    }
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn str_contains_ci(haystack: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    ascii_lower(haystack).contains(ascii_lower(needle))
+}
+
+pub fn category_is_dev(c: CleanCategory) -> bool {
+    match c {
+        CleanCategory.XcodeCaches
+        | CleanCategory.XcodeArchives
+        | CleanCategory.PackageCaches
+        | CleanCategory.Docker
+        | CleanCategory.Worktrees
+        | CleanCategory.LocalDatabases => true,
+        _ => false,
+    }
+}
+
+pub fn category_is_user_data(c: CleanCategory) -> bool {
+    match c {
+        CleanCategory.XcodeArchives
+        | CleanCategory.LocalDatabases
+        | CleanCategory.Trash
+        | CleanCategory.Screenshots
+        | CleanCategory.OldDownloads
+        | CleanCategory.LargeFiles => true,
+        _ => false,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum WorktreeState {
+    Clean,
+    Dirty,
+    Locked,
+    Unknown,
+}
+
+@derive(Eq)
+pub enum ActionTarget {
+    File,
+    TrashPermanent,
+    DockerStoppedContainer { id: str, context: str },
+    DockerRunningContainer { id: str, name: str, context: str },
+    DockerImage { id: str, context: str },
+    DockerVolume { name: str, context: str },
+    DockerBuildCache { context: str },
+    SimulatorDevice { udid: str, name: str },
+    SimulatorRuntime { id: str },
+    GitWorktree { repo_root: str, worktree_path: str, branch: str, state: WorktreeState },
+    VmDiskInspectionOnly { runtime: str },
+}
+
+pub fn target_is_permanent(t: ActionTarget) -> bool {
+    match t {
+        ActionTarget.File => false,
+        ActionTarget.GitWorktree { .. } => false,
+        ActionTarget.VmDiskInspectionOnly { .. } => false,
+        _ => true,
+    }
+}
+
+pub struct CleanItem {
+    id: str,
+    path: str,
+    name: str,
+    category: CleanCategory,
+    is_dev: bool,
+    size_bytes: u64,
+    detail: str,
+    warning: str,
+    mtime_s: i64,
+    review: bool,
+    blocked: str,
+    target: ActionTarget,
+}
+
+pub fn item_needs_review(item: CleanItem) -> bool {
+    item.review || category_is_user_data(item.category)
+}
+
+pub fn item_is_safe_auto(item: CleanItem) -> bool {
+    // Never auto-select blocked items, review items, permanent operations (Trash/Docker/Simulators), or whole worktrees.
+    if !item.blocked.is_empty() || item_needs_review(item) {
+        return false
+    }
+    match item.target {
+        ActionTarget.File => true,
+        ActionTarget.DockerBuildCache { .. } => true,
+        _ => false,
+    }
+}
+
+pub struct CleanReport {
+    items: Vec<CleanItem>,
+    notes: Vec<str>,
+    denied_count: u64,
+}
+
+pub struct CleanOutcome {
+    removed_ids: Vec<str>,
+    freed_bytes: u64,
+    failures: Vec<str>,
+}
+
+// MARK: - Formatting & redaction utilities
+
+pub fn format_bytes(bytes: u64) -> str {
+    if bytes >= 1000000000u64 {
+        let whole = bytes / 1000000000u64
+        let tenths = (bytes % 1000000000u64) / 100000000u64
+        "${whole}.${tenths} GB"
+    } else if bytes >= 1000000u64 {
+        let whole = bytes / 1000000u64
+        let tenths = (bytes % 1000000u64) / 100000u64
+        "${whole}.${tenths} MB"
+    } else if bytes >= 1000u64 {
+        let kb = bytes / 1000u64
+        "${kb} KB"
+    } else {
+        "${bytes} B"
+    }
+}
+
+pub fn format_age(mtime_s: i64, now_s: i64) -> str {
+    if mtime_s <= 0 || now_s <= 0 {
+        return "unknown"
+    }
+    if mtime_s >= now_s {
+        return "just now"
+    }
+    let diff = now_s - mtime_s
+    if diff < 3600 {
+        let mins = diff / 60
+        if mins <= 1 { "just now" } else { "${mins}m ago" }
+    } else if diff < 86400 {
+        let hrs = diff / 3600
+        "${hrs}h ago"
+    } else if diff < 86400 * 30 {
+        let days = diff / 86400
+        "${days}d ago"
+    } else if diff < 86400 * 365 {
+        let months = diff / (86400 * 30)
+        "${months}mo ago"
+    } else {
+        let yrs = diff / (86400 * 365)
+        "${yrs}y ago"
+    }
+}
+
+/// Scrubs home directory paths and common API token prefixes before writing logs or diagnostic reports.
+pub fn redact_text(input: str, home: str, user: str) -> str {
+    let out = input.clone()
+    if !home.is_empty() {
+        out = out.replace(home, "~")
+    }
+    if user.len() >= 3 {
+        out = out.replace("/Users/${user}", "~")
+    }
+    let prefixes = [
+        "sk-",
+        "ghp_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "AKIA",
+        "ASIA",
+        "AIza",
+        "Bearer ",
+    ]
+    for p in prefixes {
+        out = redact_after_prefix(out, p)
+    }
+    out
+}
+
+priv fn redact_after_prefix(text: str, prefix: str) -> str {
+    let result = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    let n = text.len()
+    loop {
+        if pos >= n { break }
+        let hit = try { text.find_from(prefix, pos)? } catch { std.NotFound { .. } => n }
+        if hit >= n {
+            let tail: view str = text[pos..n]
+            result.push_str(tail)
+            break
+        }
+        let before: view str = text[pos..hit]
+        result.push_str(before)
+        result.push_str("<redacted>")
+        let scan = hit + prefix.len()
+        while scan < n {
+            let b = text.byte(scan)
+            let is_tok = (b >= 48u8 && b <= 57u8)
+                || (b >= 65u8 && b <= 90u8)
+                || (b >= 97u8 && b <= 122u8)
+                || b == 95u8 || b == 45u8 || b == 46u8
+            if !is_tok { break }
+            scan = scan + 1
+        }
+        pos = scan
+    }
+    result.to_str() ?? text.clone()
+}
+
+/// Stable 64-bit FNV-1a content fingerprint in lowercase hex (used for drift & review-decision binding).
+@overflow(wrap)
+pub fn content_hash_hex(text: str) -> str {
+    let h: u64 = 14695981039346656037u64
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        h = h ^ text.byte(i).to_u64()
+        h = h * 1099511628211u64
+        i = i + 1
+    }
+    hex_u64(h)
+}
+
+pub fn hex_u64(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(16)
+    let shift: u64 = 60
+    loop {
+        let nibble = (v >> shift) & 15u64
+        out.push_byte(digits.byte(nibble))
+        if shift == 0 { break }
+        shift = shift - 4
+    }
+    out.to_str() ?? "0000000000000000"
+}

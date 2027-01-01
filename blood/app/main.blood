@@ -1,0 +1,1539 @@
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Pane {
+    Overview,
+    Clean,
+    Duplicates,
+    Apps,
+    AdBlock,
+    Extensions,
+    Network,
+    Audit,
+    Settings,
+}
+
+@derive(Copy, Eq, Show)
+pub enum CleanFilter {
+    All,
+    Dev,
+    Safe,
+    Review,
+    Selected,
+}
+
+pub enum Msg {
+    Tick,
+    PollResults,
+    SelectPane { pane: Pane },
+    ScanAll,
+    DismissFDA,
+    OpenFDASettings,
+    OpenSafariExtensions,
+    OpenBrowser { browser: str },
+    RevealInFinder { path: str },
+    OpenFile { path: str },
+    // Smart Clean
+    SetCleanFilter { f: CleanFilter },
+    SetCleanQuery { q: str },
+    ToggleCleanBreakdown,
+    ToggleCleanCollapse { key: str },
+    ToggleCollapseAllClean,
+    ToggleCategorySelect { cat: core.CleanCategory },
+    ScanClean { dev_only: bool },
+    ToggleCleanItem { id: str },
+    SelectSafeAll,
+    SelectDevSafe,
+    ClearCleanSelection,
+    RequestCleanConfirm,
+    CancelCleanConfirm,
+    ConfirmClean,
+    // Duplicates
+    ScanDuplicates,
+    SetDupMinMB { mb: u64 },
+    RemoveDupRoot { idx: u64 },
+    ResetDupRoots,
+    ToggleDupFile { path: str, group_idx: u64 },
+    DupAutoSelect { mode: u8 },
+    DupClearSelect,
+    RequestDupConfirm,
+    CancelDupConfirm,
+    ConfirmDupTrash,
+    // Applications
+    ScanApps,
+    SetAppsQuery { q: str },
+    ToggleAppsOnlyUnused,
+    CycleAppsUnusedDays,
+    CycleAppsSort,
+    RequestUninstall { idx: u64 },
+    ToggleUninstallSupport,
+    ToggleUninstallLaunch,
+    CancelUninstall,
+    ConfirmUninstall { include_leftovers: bool, include_launch: bool },
+    // Extensions
+    ScanExtensions,
+    SetExtFacet { f: u8 },
+    SetExtQuery { q: str },
+    ToggleExtFlagged,
+    ClearExtFilters,
+    ToggleExtExpand { id: str },
+    ToggleExtReviewed { idx: u64 },
+    CopyExtReport,
+    // Network & AdBlock
+    RefreshPosture,
+    ScanNetwork,
+    ToggleNetLive,
+    ToggleNetFirewallDrawer,
+    ApplyFirewallStealth,
+    SetNetBlockIP { ip: str },
+    SubmitBlockIP,
+    UnblockIP { ip: str },
+    SetNetScope { scope: u8 },
+    SetNetQuery { q: str },
+    ToggleNetFlagged,
+    KillProcess { pid: str },
+    // Security Audit
+    ScanAudit,
+    SetAuditFacet { f: u8 },
+    SetAuditQuery { q: str },
+    ToggleAuditSuspicious,
+    ClearAuditFilters,
+    ToggleAuditDismiss { idx: u64 },
+    ToggleAuditHistory,
+    // Settings & Diagnostics
+    RefreshDiagnostics,
+    CopyBugReport,
+    ClearErrorLogs,
+    DismissBanner,
+}
+
+// MARK: - Background Worker Jobs & Results (100% Off the UI Thread!)
+
+pub enum Job {
+    InitAll { host: str, home: str, db_path: str },
+    SampleMetrics { sys: core.SystemSummary },
+    RefreshPosture { db_path: str },
+    ScanNetwork { db_path: str },
+    RefreshDiagnostics { home: str, db_path: str },
+    ScanClean { home: str, dev_only: bool },
+    ScanDuplicates { roots: Vec<str>, min_bytes: u64 },
+    ScanApps { home: str, sort_mode: u8 },
+    ScanExtensions { home: str, db_path: str, record: bool },
+    ScanAudit { home: str, db_path: str },
+    ExecClean { items: Vec<core.CleanItem>, selected: Set<str>, db_path: str, home: str, user: str },
+    ExecDupTrash { paths: Vec<str>, roots: Vec<str>, min_bytes: u64, home: str, db_path: str, user: str },
+    ExecUninstall { app: core.AppEntry, inc_leftovers: bool, inc_launch: bool, home: str, db_path: str, user: str, sort_mode: u8 },
+    ExecFirewall { db_path: str, home: str, user: str },
+    ExecBlockIP { ip: str, db_path: str, home: str, user: str },
+    ExecUnblockIP { ip: str, db_path: str, home: str, user: str },
+    ExecKillPID { pid: str, db_path: str, home: str, user: str },
+}
+
+pub enum JobResult {
+    InitDone {
+        sys: core.SystemSummary,
+        metrics: core.LiveMetrics,
+        posture: core.FirewallPosture,
+        has_fda: bool,
+        stats: core.StoreStats,
+        errors: Vec<core.ErrorLogRow>,
+        events: Vec<core.BlockEventRow>,
+        runs: Vec<core.AuditRunRow>,
+    },
+    MetricsDone { metrics: core.LiveMetrics, now_s: i64 },
+    PostureDone { posture: core.FirewallPosture },
+    NetworkDone { sockets: Vec<core.ConnectionEntry>, posture: core.FirewallPosture },
+    DiagnosticsDone {
+        has_fda: bool,
+        stats: core.StoreStats,
+        errors: Vec<core.ErrorLogRow>,
+        events: Vec<core.BlockEventRow>,
+    },
+    CleanDone { report: core.CleanReport, dev_only: bool },
+    DuplicatesDone { groups: Vec<core.DuplicateGroup> },
+    AppsDone { apps: Vec<core.AppEntry>, now_s: i64 },
+    ExtensionsDone { extensions: Vec<core.ExtensionEntry> },
+    AuditDone { findings: Vec<core.AuditFinding>, runs: Vec<core.AuditRunRow> },
+    ExecCleanDone { outcome: core.CleanOutcome },
+    ExecDupTrashDone { removed: u64, freed: u64, err: str, groups: Vec<core.DuplicateGroup> },
+    ExecUninstallDone { outcome: core.UninstallOutcome, apps: Vec<core.AppEntry> },
+    FirewallActionDone { posture: core.FirewallPosture, banner: str, is_error: bool, clear_ip: bool },
+    KillDone { sockets: Vec<core.ConnectionEntry>, banner: str, is_error: bool },
+}
+
+pub struct AppState {
+    pane: Pane,
+    home: str,
+    user: str,
+    db_path: str,
+    now_s: i64,
+    has_fda: bool,
+    dismissed_fda: bool,
+    sys: core.SystemSummary,
+    metrics: core.LiveMetrics,
+    cpu_history: Vec<f32>,
+    banner: str,
+    banner_is_error: bool,
+    // Async in-flight flags (zero blocking on UI thread!)
+    in_flight: u64,
+    metrics_in_flight: bool,
+    net_in_flight: bool,
+    clean_scanning: bool,
+    dup_scanning: bool,
+    apps_scanning: bool,
+    ext_scanning: bool,
+    audit_scanning: bool,
+    // Clean / Dev Cleaner
+    clean_filter: CleanFilter,
+    clean_query: str,
+    clean_show_breakdown: bool,
+    clean_collapsed: Set<str>,
+    clean_items: Vec<core.CleanItem>,
+    clean_notes: Vec<str>,
+    clean_selected: Set<str>,
+    clean_scanned: bool,
+    confirming_clean: bool,
+    // Duplicates
+    dup_roots: Vec<str>,
+    dup_min_mb: u64,
+    dup_groups: Vec<core.DuplicateGroup>,
+    dup_selected: Set<str>,
+    dup_scanned: bool,
+    confirming_dup: bool,
+    // Apps
+    apps: Vec<core.AppEntry>,
+    apps_scanned: bool,
+    apps_query: str,
+    apps_only_unused: bool,
+    apps_unused_days: i64,
+    apps_sort: u8,
+    pending_uninstall_idx: Option<u64>,
+    uninstall_inc_support: bool,
+    uninstall_inc_launch: bool,
+    // Extensions
+    extensions: Vec<core.ExtensionEntry>,
+    ext_scanned: bool,
+    ext_facet: u8,
+    ext_query: str,
+    ext_only_flagged: bool,
+    ext_expanded: Set<str>,
+    // Network & Firewall
+    sockets: Vec<core.ConnectionEntry>,
+    posture: core.FirewallPosture,
+    net_scanned: bool,
+    net_live: bool,
+    net_show_fw: bool,
+    net_block_ip_input: str,
+    net_scope: u8,
+    net_query: str,
+    net_only_flagged: bool,
+    // Audit
+    audit_findings: Vec<core.AuditFinding>,
+    audit_dismissed: Set<str>,
+    audit_runs: Vec<core.AuditRunRow>,
+    audit_scanned: bool,
+    audit_facet: u8,
+    audit_query: str,
+    audit_only_suspicious: bool,
+    audit_show_history: bool,
+    // Diagnostics
+    db_stats: core.StoreStats,
+    recent_errors: Vec<core.ErrorLogRow>,
+    recent_events: Vec<core.BlockEventRow>,
+    // Original BigMac logo & ceramic burger relief GPU textures
+    logo_img: ui.ImageId,
+    burger_img: ui.ImageId,
+}
+
+priv fn default_dup_roots(home: str) -> Vec<str> {
+    [
+        "${home}/Desktop",
+        "${home}/Documents",
+        "${home}/Downloads",
+        "${home}/Pictures",
+        "${home}/Movies",
+        "${home}/Music",
+    ]
+}
+
+/// Instant non-blocking startup state (<5ms!) — all sysctl/SQLite/firewall reads run off-thread on frame 1.
+priv fn initial_state() -> AppState needs { std.sys.Env, std.sys.Clock } {
+    let home = core.home_dir()
+    let user = core.current_user()
+    let db = core.default_db_path(home)
+    let now_s = core.now_seconds()
+    let host = try { std.sys.Env.hostname()? } catch { std.sys.IoError { .. } => "Mac" }
+
+    AppState {
+        pane: Pane.Overview,
+        home: home.clone(),
+        user: user,
+        db_path: db.clone(),
+        now_s: now_s,
+        has_fda: true,
+        dismissed_fda: false,
+        sys: core.SystemSummary {
+            hostname: host,
+            chip: "Apple Silicon",
+            cores: "…",
+            cores_n: 8u64,
+            memory_total: 0u64,
+            memory_gb: "…",
+            disk_summary: "Reading…",
+            macos_version: "macOS",
+            boot_s: 0,
+        },
+        metrics: core.LiveMetrics {
+            cpu_total: 0.0,
+            cpu_user: 0.0,
+            cpu_sys: 0.0,
+            ram_total: 1u64,
+            ram_wired: 0u64,
+            ram_app: 0u64,
+            ram_compressed: 0u64,
+            ram_cached: 0u64,
+            ram_free: 0u64,
+            ram_pressure: 0.0,
+            disk_total: 1u64,
+            disk_used: 0u64,
+            disk_avail: 0u64,
+            disk_pct: 0.0,
+            uptime: "…",
+        },
+        cpu_history: [],
+        banner: "",
+        banner_is_error: false,
+        in_flight: 0u64,
+        metrics_in_flight: false,
+        net_in_flight: false,
+        clean_scanning: false,
+        dup_scanning: false,
+        apps_scanning: false,
+        ext_scanning: false,
+        audit_scanning: false,
+        clean_filter: CleanFilter.All,
+        clean_query: "",
+        clean_show_breakdown: false,
+        clean_collapsed: Set.new(),
+        clean_items: [],
+        clean_notes: [],
+        clean_selected: Set.new(),
+        clean_scanned: false,
+        confirming_clean: false,
+        dup_roots: default_dup_roots(home),
+        dup_min_mb: 1u64,
+        dup_groups: [],
+        dup_selected: Set.new(),
+        dup_scanned: false,
+        confirming_dup: false,
+        apps: [],
+        apps_scanned: false,
+        apps_query: "",
+        apps_only_unused: false,
+        apps_unused_days: 90,
+        apps_sort: 0u8,
+        pending_uninstall_idx: Option.None,
+        uninstall_inc_support: false,
+        uninstall_inc_launch: true,
+        extensions: [],
+        ext_scanned: false,
+        ext_facet: 0u8,
+        ext_query: "",
+        ext_only_flagged: false,
+        ext_expanded: Set.new(),
+        sockets: [],
+        posture: core.FirewallPosture {
+            firewall_enabled: Option.None,
+            stealth_enabled: Option.None,
+            pf_scrub: false,
+            blocked_ips: [],
+            hosts_installed: false,
+            hosts_entries: 0u64,
+            drifts: [],
+        },
+        net_scanned: false,
+        net_live: false,
+        net_show_fw: false,
+        net_block_ip_input: "",
+        net_scope: 0u8,
+        net_query: "",
+        net_only_flagged: false,
+        audit_findings: [],
+        audit_dismissed: Set.new(),
+        audit_runs: [],
+        audit_scanned: false,
+        audit_facet: 0u8,
+        audit_query: "",
+        audit_only_suspicious: true,
+        audit_show_history: false,
+        db_stats: core.StoreStats {
+            path: db,
+            size_bytes: 0u64,
+            error_count: 0,
+            event_count: 0,
+            audit_runs: 0,
+            ext_snapshots: 0,
+            reviews: 0,
+        },
+        recent_errors: [],
+        recent_events: [],
+        logo_img: ui.ImageId.none(),
+        burger_img: ui.ImageId.none(),
+    }
+}
+
+// MARK: - Helper Counters (excluding inspection-only blocked VM disks from Reclaimable totals!)
+
+pub fn total_clean_bytes(s: AppState) -> u64 {
+    let t: u64 = 0
+    for it in s.clean_items {
+        if it.blocked.is_empty() { t = t + it.size_bytes }
+    }
+    t
+}
+
+pub fn total_dup_wasted(s: AppState) -> u64 {
+    let w: u64 = 0
+    for g in s.dup_groups {
+        if g.files.len() > 1 { w = w + g.size_bytes * (g.files.len() - 1) }
+    }
+    w
+}
+
+pub fn dup_selected_bytes(s: AppState) -> u64 {
+    let b: u64 = 0
+    for g in s.dup_groups {
+        for f in g.files {
+            if s.dup_selected.contains(f) { b = b + g.size_bytes }
+        }
+    }
+    b
+}
+
+pub fn count_unused_apps(s: AppState) -> u64 {
+    let n: u64 = 0
+    for a in s.apps {
+        if core.app_is_unused(a, s.now_s, s.apps_unused_days) { n = n + 1 }
+    }
+    n
+}
+
+pub fn count_ext_high(s: AppState) -> u64 {
+    let n: u64 = 0
+    for ex in s.extensions {
+        if !ex.reviewed && (ex.risk is core.RiskLevel.High) { n = n + 1 }
+    }
+    n
+}
+
+pub fn count_ext_med(s: AppState) -> u64 {
+    let n: u64 = 0
+    for ex in s.extensions {
+        if !ex.reviewed && (ex.risk is core.RiskLevel.Medium) { n = n + 1 }
+    }
+    n
+}
+
+pub fn count_ext_low(s: AppState) -> u64 {
+    let n: u64 = 0
+    for ex in s.extensions {
+        if !ex.reviewed && (ex.risk is core.RiskLevel.Low) { n = n + 1 }
+    }
+    n
+}
+
+pub fn count_ext_changed(s: AppState) -> u64 {
+    let n: u64 = 0
+    for ex in s.extensions { if !ex.drift.is_empty() { n = n + 1 } }
+    n
+}
+
+pub fn count_ext_sideloaded(s: AppState) -> u64 {
+    let n: u64 = 0
+    for ex in s.extensions { if ex.source == "Sideloaded" { n = n + 1 } }
+    n
+}
+
+pub fn count_ext_reviewed(s: AppState) -> u64 {
+    let n: u64 = 0
+    for ex in s.extensions { if ex.reviewed { n = n + 1 } }
+    n
+}
+
+pub fn count_flagged_sockets(s: AppState) -> u64 {
+    let n: u64 = 0
+    for c in s.sockets { if core.risk_rank(c.risk) >= 2 { n = n + 1 } }
+    n
+}
+
+priv fn sort_apps_in_place(mut apps: Vec<core.AppEntry>, mode: u8) {
+    if mode == 0u8 {
+        apps.sort_by(|a, b| if a.size_bytes > b.size_bytes { std.Ordering.Less } else if a.size_bytes < b.size_bytes { std.Ordering.Greater } else { std.Ordering.Equal })
+    } else if mode == 1u8 {
+        apps.sort_by(|a, b| if a.last_used_s < b.last_used_s { std.Ordering.Less } else if a.last_used_s > b.last_used_s { std.Ordering.Greater } else { std.Ordering.Equal })
+    } else if mode == 2u8 {
+        apps.sort_by(|a, b| {
+            let la = core.ascii_lower(a.name)
+            let lb = core.ascii_lower(b.name)
+            if la < lb { std.Ordering.Less } else if la > lb { std.Ordering.Greater } else { std.Ordering.Equal }
+        })
+    } else {
+        apps.sort_by(|a, b| if a.leftover_bytes > b.leftover_bytes { std.Ordering.Less } else if a.leftover_bytes < b.leftover_bytes { std.Ordering.Greater } else { std.Ordering.Equal })
+    }
+}
+
+priv fn copy_to_clipboard(text: str) needs { std.sys.Fs, std.sys.Process } {
+    let tmp_path = "/tmp/bigmac-blood-clip.md"
+    let _ = try { std.sys.Fs.write(tmp_path, std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => {} }
+    let _ = core.run_cmd("/bin/sh", ["-c", "/usr/bin/pbcopy < ${core.shell_quote(tmp_path)}"], 4000u64)
+}
+
+// MARK: - Background Worker Execution (Runs on `PoolTasks` Threads)
+
+priv fn run_worker_job(move job: Job) -> JobResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match move job {
+        Job.InitAll { host, home, db_path } => {
+            let sys = core.read_system_summary_for_host(host)
+            let metrics = core.sample_live_metrics(sys)
+            let posture = core.read_firewall_posture(db_path)
+            let fda = core.has_full_disk_access(home)
+            let stats = core.store_stats(db_path)
+            let errors = core.recent_errors(db_path, 30)
+            let events = core.recent_block_events(db_path, 30)
+            let runs = core.recent_audit_runs(db_path, 15)
+            JobResult.InitDone {
+                sys: sys,
+                metrics: metrics,
+                posture: posture,
+                has_fda: fda,
+                stats: stats,
+                errors: errors,
+                events: events,
+                runs: runs,
+            }
+        }
+        Job.SampleMetrics { sys } => {
+            let m = core.sample_live_metrics(sys)
+            JobResult.MetricsDone { metrics: m, now_s: core.now_seconds() }
+        }
+        Job.RefreshPosture { db_path } => {
+            JobResult.PostureDone { posture: core.read_firewall_posture(db_path) }
+        }
+        Job.ScanNetwork { db_path } => {
+            let socks = core.scan_network_sockets()
+            let posture = core.read_firewall_posture(db_path)
+            JobResult.NetworkDone { sockets: socks, posture: posture }
+        }
+        Job.RefreshDiagnostics { home, db_path } => {
+            JobResult.DiagnosticsDone {
+                has_fda: core.has_full_disk_access(home),
+                stats: core.store_stats(db_path),
+                errors: core.recent_errors(db_path, 30),
+                events: core.recent_block_events(db_path, 30),
+            }
+        }
+        Job.ScanClean { home, dev_only } => {
+            let report = core.scan_all_clean(home, dev_only)
+            JobResult.CleanDone { report: report, dev_only: dev_only }
+        }
+        Job.ScanDuplicates { roots, min_bytes } => {
+            let groups = core.scan_duplicates(roots, min_bytes)
+            JobResult.DuplicatesDone { groups: groups }
+        }
+        Job.ScanApps { home, sort_mode } => {
+            let apps = core.scan_apps(home)
+            sort_apps_in_place(mut apps, sort_mode)
+            JobResult.AppsDone { apps: apps, now_s: core.now_seconds() }
+        }
+        Job.ScanExtensions { home, db_path, record } => {
+            let exts = core.scan_browser_extensions(home, db_path, record)
+            JobResult.ExtensionsDone { extensions: exts }
+        }
+        Job.ScanAudit { home, db_path } => {
+            let findings = core.run_security_audit(home, db_path)
+            let runs = core.recent_audit_runs(db_path, 15)
+            JobResult.AuditDone { findings: findings, runs: runs }
+        }
+        Job.ExecClean { items, selected, db_path, home, user } => {
+            let out = core.execute_clean(items, selected, db_path, home, user)
+            JobResult.ExecCleanDone { outcome: out }
+        }
+        Job.ExecDupTrash { paths, roots, min_bytes, home, db_path, user } => {
+            let (rm_c, freed_b, err) = core.trash_duplicate_files(paths, home, db_path, user)
+            let groups = core.scan_duplicates(roots, min_bytes)
+            JobResult.ExecDupTrashDone { removed: rm_c, freed: freed_b, err: err, groups: groups }
+        }
+        Job.ExecUninstall { app, inc_leftovers, inc_launch, home, db_path, user, sort_mode } => {
+            let res = core.uninstall_app(app, inc_leftovers, inc_launch, home, db_path, user)
+            let apps = core.scan_apps(home)
+            sort_apps_in_place(mut apps, sort_mode)
+            JobResult.ExecUninstallDone { outcome: res, apps: apps }
+        }
+        Job.ExecFirewall { db_path, home, user } => {
+            let err = core.apply_firewall_stealth(true, true, db_path, home, user)
+            let posture = core.read_firewall_posture(db_path)
+            if !err.is_empty() {
+                JobResult.FirewallActionDone { posture: posture, banner: err, is_error: true, clear_ip: false }
+            } else {
+                JobResult.FirewallActionDone { posture: posture, banner: "Enabled macOS Application Firewall and Stealth Mode.", is_error: false, clear_ip: false }
+            }
+        }
+        Job.ExecBlockIP { ip, db_path, home, user } => {
+            let err = core.block_ip_pf(ip, db_path, home, user)
+            let posture = core.read_firewall_posture(db_path)
+            if !err.is_empty() {
+                JobResult.FirewallActionDone { posture: posture, banner: err, is_error: true, clear_ip: false }
+            } else {
+                JobResult.FirewallActionDone { posture: posture, banner: "Blocked ${ip} in pf.", is_error: false, clear_ip: true }
+            }
+        }
+        Job.ExecUnblockIP { ip, db_path, home, user } => {
+            let err = core.unblock_ip_pf(ip, db_path, home, user)
+            let posture = core.read_firewall_posture(db_path)
+            if !err.is_empty() {
+                JobResult.FirewallActionDone { posture: posture, banner: err, is_error: true, clear_ip: false }
+            } else {
+                JobResult.FirewallActionDone { posture: posture, banner: "Removed ${ip} from pf blocklist.", is_error: false, clear_ip: false }
+            }
+        }
+        Job.ExecKillPID { pid, db_path, home, user } => {
+            let err = core.kill_pid(pid, db_path, home, user)
+            let socks = core.scan_network_sockets()
+            if !err.is_empty() {
+                JobResult.KillDone { sockets: socks, banner: err, is_error: true }
+            } else {
+                JobResult.KillDone { sockets: socks, banner: "Sent SIGTERM to PID ${pid}.", is_error: false }
+            }
+        }
+    }
+}
+
+priv fn push_cpu_sample(mut s: AppState, pct: f32) {
+    s.cpu_history.push(pct)
+    if s.cpu_history.len() > 36 {
+        let trimmed: Vec<f32> = []
+        let i = s.cpu_history.len() - 36
+        while i < s.cpu_history.len() {
+            trimmed.push(s.cpu_history[i])
+            i = i + 1
+        }
+        s.cpu_history = move trimmed
+    }
+}
+
+priv fn dispatch_fast(mut s: AppState, fast_tx: std.sync.Sink<Job>, move job: Job) {
+    let _ = fast_tx.send(move job)
+    s.in_flight = s.in_flight + 1
+}
+
+priv fn dispatch_heavy(mut s: AppState, heavy_tx: std.sync.Sink<Job>, move job: Job) {
+    let _ = heavy_tx.send(move job)
+    s.in_flight = s.in_flight + 1
+}
+
+priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: JobResult) {
+    if s.in_flight > 0 { s.in_flight = s.in_flight - 1 }
+    match move res {
+        JobResult.InitDone { sys, metrics, posture, has_fda, stats, errors, events, runs } => {
+            s.sys = move sys
+            push_cpu_sample(mut s, metrics.cpu_total)
+            s.metrics = move metrics
+            s.posture = move posture
+            s.has_fda = has_fda
+            s.db_stats = move stats
+            s.recent_errors = move errors
+            s.recent_events = move events
+            s.audit_runs = move runs
+        }
+        JobResult.MetricsDone { metrics, now_s } => {
+            s.metrics_in_flight = false
+            s.now_s = now_s
+            push_cpu_sample(mut s, metrics.cpu_total)
+            s.metrics = move metrics
+        }
+        JobResult.PostureDone { posture } => {
+            s.posture = move posture
+        }
+        JobResult.NetworkDone { sockets, posture } => {
+            s.net_in_flight = false
+            s.sockets = move sockets
+            s.posture = move posture
+            s.net_scanned = true
+        }
+        JobResult.DiagnosticsDone { has_fda, stats, errors, events } => {
+            s.has_fda = has_fda
+            s.db_stats = move stats
+            s.recent_errors = move errors
+            s.recent_events = move events
+        }
+        JobResult.CleanDone { report, dev_only } => {
+            s.clean_scanning = false
+            s.clean_items = move report.items
+            s.clean_notes = move report.notes
+            s.clean_selected = Set.new()
+            s.clean_scanned = true
+            s.confirming_clean = false
+            if dev_only { s.clean_filter = CleanFilter.Dev }
+            s.banner = "Scanned ${s.clean_items.len()} items (${core.format_bytes(total_clean_bytes(s))} reclaimable)"
+            s.banner_is_error = false
+        }
+        JobResult.DuplicatesDone { groups } => {
+            s.dup_scanning = false
+            s.dup_groups = move groups
+            s.dup_selected = Set.new()
+            s.dup_scanned = true
+            s.confirming_dup = false
+            s.banner = "Found ${s.dup_groups.len()} duplicate group(s) (${core.format_bytes(total_dup_wasted(s))} reclaimable)"
+            s.banner_is_error = false
+        }
+        JobResult.AppsDone { apps, now_s } => {
+            s.apps_scanning = false
+            s.now_s = now_s
+            s.apps = move apps
+            s.apps_scanned = true
+            s.pending_uninstall_idx = Option.None
+            s.banner = "Found ${s.apps.len()} installed applications"
+            s.banner_is_error = false
+        }
+        JobResult.ExtensionsDone { extensions } => {
+            s.ext_scanning = false
+            s.extensions = move extensions
+            s.ext_scanned = true
+            s.banner = "Analyzed ${s.extensions.len()} browser extension(s) · ${count_ext_high(s)} high · ${count_ext_changed(s)} changed"
+            s.banner_is_error = false
+            dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+        }
+        JobResult.AuditDone { findings, runs } => {
+            s.audit_scanning = false
+            s.audit_findings = move findings
+            s.audit_runs = move runs
+            s.audit_scanned = true
+            s.banner = "Audit complete: ${s.audit_findings.len()} observations logged to SQLite"
+            s.banner_is_error = false
+            dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+        }
+        JobResult.ExecCleanDone { outcome } => {
+            let rem_set: Set<str> = Set.new()
+            for id in outcome.removed_ids { let _ = rem_set.insert(id.clone()) }
+            let removed_n = rem_set.len()
+            let old_items = std.mem.replace(mut s.clean_items, [])
+            let remaining: Vec<core.CleanItem> = []
+            for it in move old_items {
+                if !rem_set.contains(it.id) { remaining.push(move it) }
+            }
+            s.clean_items = move remaining
+            s.clean_selected = Set.new()
+            if !outcome.failures.is_empty() {
+                s.banner = "Removed ${removed_n} (${core.format_bytes(outcome.freed_bytes)}); ${outcome.failures.len()} failed: ${outcome.failures[0]}"
+                s.banner_is_error = true
+            } else {
+                s.banner = "Removed ${removed_n} item(s) · freed ${core.format_bytes(outcome.freed_bytes)}"
+                s.banner_is_error = false
+            }
+            dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+        }
+        JobResult.ExecDupTrashDone { removed, freed, err, groups } => {
+            s.dup_groups = move groups
+            s.dup_selected = Set.new()
+            if !err.is_empty() {
+                s.banner = "Moved ${removed} duplicates; error: ${err}"
+                s.banner_is_error = true
+            } else {
+                s.banner = "Moved ${removed} duplicate file(s) (${core.format_bytes(freed)}) to Trash."
+                s.banner_is_error = false
+            }
+            dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+        }
+        JobResult.ExecUninstallDone { outcome, apps } => {
+            s.apps = move apps
+            if !outcome.error.is_empty() {
+                s.banner = outcome.error
+                s.banner_is_error = true
+            } else {
+                s.banner = "Moved ${outcome.removed_count} item(s) (${core.format_bytes(outcome.freed_bytes)}) to Trash."
+                s.banner_is_error = false
+            }
+            dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+        }
+        JobResult.FirewallActionDone { posture, banner, is_error, clear_ip } => {
+            s.posture = move posture
+            if clear_ip { s.net_block_ip_input = "" }
+            s.banner = move banner
+            s.banner_is_error = is_error
+            dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+        }
+        JobResult.KillDone { sockets, banner, is_error } => {
+            s.sockets = move sockets
+            s.banner = move banner
+            s.banner_is_error = is_error
+            dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+        }
+    }
+}
+
+// MARK: - Instant Non-Blocking UI Message Handler
+
+priv fn on_msg(
+    mut s: AppState,
+    move msg: Msg,
+    fast_tx: std.sync.Sink<Job>,
+    heavy_tx: std.sync.Sink<Job>,
+    results_ch: std.sync.Channel<JobResult>,
+    mut _cmds: ui.Cmds<Msg>,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match move msg {
+        Msg.PollResults => {
+            loop {
+                match results_ch.try_recv() {
+                    .Ok(res) => apply_result(mut s, fast_tx, move res),
+                    .Err(_) => break,
+                }
+            }
+        }
+        Msg.Tick => {
+            if (s.pane is Pane.Overview) && !s.metrics_in_flight {
+                s.metrics_in_flight = true
+                dispatch_fast(mut s, fast_tx, Job.SampleMetrics { sys: s.sys.clone() })
+            }
+            if (s.pane is Pane.Network) && s.net_live && !s.net_in_flight {
+                s.net_in_flight = true
+                dispatch_fast(mut s, fast_tx, Job.ScanNetwork { db_path: s.db_path.clone() })
+            }
+        }
+        Msg.SelectPane { pane } => {
+            s.pane = pane
+            s.confirming_clean = false
+            s.confirming_dup = false
+            s.pending_uninstall_idx = Option.None
+        }
+        Msg.ScanAll => {
+            if !s.clean_scanning {
+                s.clean_scanning = true
+                dispatch_heavy(mut s, heavy_tx, Job.ScanClean { home: s.home.clone(), dev_only: false })
+            }
+            if !s.apps_scanning {
+                s.apps_scanning = true
+                dispatch_heavy(mut s, heavy_tx, Job.ScanApps { home: s.home.clone(), sort_mode: s.apps_sort })
+            }
+            if !s.ext_scanning {
+                s.ext_scanning = true
+                dispatch_heavy(mut s, heavy_tx, Job.ScanExtensions { home: s.home.clone(), db_path: s.db_path.clone(), record: true })
+            }
+            if !s.net_in_flight {
+                s.net_in_flight = true
+                dispatch_fast(mut s, fast_tx, Job.ScanNetwork { db_path: s.db_path.clone() })
+            }
+            if !s.audit_scanning {
+                s.audit_scanning = true
+                dispatch_heavy(mut s, heavy_tx, Job.ScanAudit { home: s.home.clone(), db_path: s.db_path.clone() })
+            }
+            s.banner = "Scanning caches, apps, browser extensions, network, and security posture in background…"
+            s.banner_is_error = false
+        }
+        Msg.DismissFDA => { s.dismissed_fda = true }
+        Msg.OpenFDASettings => { core.open_full_disk_access_settings() }
+        Msg.OpenSafariExtensions => { core.open_safari_extensions_settings() }
+        Msg.OpenBrowser { browser } => { core.open_browser_app(browser) }
+        Msg.RevealInFinder { path } => { core.reveal_in_finder(path) }
+        Msg.OpenFile { path } => { core.open_file_default(path) }
+
+        // Smart Clean
+        Msg.SetCleanFilter { f } => { s.clean_filter = f }
+        Msg.SetCleanQuery { q } => { s.clean_query = move q }
+        Msg.ToggleCleanBreakdown => { s.clean_show_breakdown = !s.clean_show_breakdown }
+        Msg.ToggleCleanCollapse { key } => {
+            if s.clean_collapsed.contains(key) { let _ = s.clean_collapsed.remove(key) }
+            else { let _ = s.clean_collapsed.insert(move key) }
+        }
+        Msg.ToggleCollapseAllClean => {
+            if s.clean_collapsed.is_empty() {
+                for c in core.all_clean_categories() { let _ = s.clean_collapsed.insert(core.category_title(c)) }
+            } else {
+                s.clean_collapsed = Set.new()
+            }
+        }
+        Msg.ToggleCategorySelect { cat } => {
+            let all_on = true
+            let any_avail = false
+            for it in s.clean_items {
+                if it.category == cat && it.blocked.is_empty() {
+                    any_avail = true
+                    if !s.clean_selected.contains(it.id) { all_on = false }
+                }
+            }
+            if any_avail {
+                for it in s.clean_items {
+                    if it.category == cat && it.blocked.is_empty() {
+                        if all_on { let _ = s.clean_selected.remove(it.id) }
+                        else { let _ = s.clean_selected.insert(it.id.clone()) }
+                    }
+                }
+            }
+        }
+        Msg.ScanClean { dev_only } => {
+            if !s.clean_scanning {
+                s.clean_scanning = true
+                if dev_only { s.clean_filter = CleanFilter.Dev }
+                dispatch_heavy(mut s, heavy_tx, Job.ScanClean { home: s.home.clone(), dev_only: dev_only })
+            }
+        }
+        Msg.ToggleCleanItem { id } => {
+            if s.clean_selected.contains(id) { let _ = s.clean_selected.remove(id) }
+            else { let _ = s.clean_selected.insert(move id) }
+        }
+        Msg.SelectSafeAll => {
+            let next: Set<str> = Set.new()
+            for it in s.clean_items {
+                if core.item_is_safe_auto(it) { let _ = next.insert(it.id.clone()) }
+            }
+            s.clean_selected = move next
+        }
+        Msg.SelectDevSafe => {
+            let next: Set<str> = Set.new()
+            for it in s.clean_items {
+                if core.category_is_dev(it.category) && core.item_is_safe_auto(it) {
+                    let _ = next.insert(it.id.clone())
+                }
+            }
+            s.clean_selected = move next
+            s.clean_filter = CleanFilter.Dev
+        }
+        Msg.ClearCleanSelection => { s.clean_selected = Set.new(); s.confirming_clean = false }
+        Msg.RequestCleanConfirm => { if !s.clean_selected.is_empty() { s.confirming_clean = true } }
+        Msg.CancelCleanConfirm => { s.confirming_clean = false }
+        Msg.ConfirmClean => {
+            s.confirming_clean = false
+            s.banner = "Removing selected items…"
+            s.banner_is_error = false
+            dispatch_heavy(mut s, heavy_tx, Job.ExecClean {
+                items: s.clean_items.clone(),
+                selected: s.clean_selected.clone(),
+                db_path: s.db_path.clone(),
+                home: s.home.clone(),
+                user: s.user.clone(),
+            })
+        }
+
+        // Duplicates
+        Msg.ScanDuplicates => {
+            if !s.dup_scanning {
+                s.dup_scanning = true
+                dispatch_heavy(mut s, heavy_tx, Job.ScanDuplicates {
+                    roots: s.dup_roots.clone(),
+                    min_bytes: s.dup_min_mb * 1048576u64,
+                })
+            }
+        }
+        Msg.SetDupMinMB { mb } => { s.dup_min_mb = mb }
+        Msg.RemoveDupRoot { idx } => {
+            if idx < s.dup_roots.len() {
+                let next: Vec<str> = []
+                let i: u64 = 0
+                while i < s.dup_roots.len() {
+                    if i != idx { next.push(s.dup_roots[i].clone()) }
+                    i = i + 1
+                }
+                s.dup_roots = move next
+            }
+        }
+        Msg.ResetDupRoots => { s.dup_roots = default_dup_roots(s.home) }
+        Msg.ToggleDupFile { path, group_idx } => {
+            if s.dup_selected.contains(path) {
+                let _ = s.dup_selected.remove(path)
+            } else if group_idx < s.dup_groups.len() {
+                let g = s.dup_groups[group_idx]
+                let kept: u64 = 0
+                for fp in g.files { if !s.dup_selected.contains(fp) { kept = kept + 1 } }
+                if kept > 1 { let _ = s.dup_selected.insert(move path) }
+            }
+        }
+        Msg.DupAutoSelect { mode } => {
+            let next: Set<str> = Set.new()
+            for g in s.dup_groups {
+                if g.files.len() < 2 { continue }
+                let keep_idx: u64 = 0
+                if mode == 1u8 {
+                    let best_len = g.files[0].len()
+                    let i: u64 = 1
+                    while i < g.files.len() {
+                        if g.files[i].len() < best_len { best_len = g.files[i].len(); keep_idx = i }
+                        i = i + 1
+                    }
+                }
+                let fi: u64 = 0
+                while fi < g.files.len() {
+                    if fi != keep_idx { let _ = next.insert(g.files[fi].clone()) }
+                    fi = fi + 1
+                }
+            }
+            s.dup_selected = move next
+        }
+        Msg.DupClearSelect => { s.dup_selected = Set.new(); s.confirming_dup = false }
+        Msg.RequestDupConfirm => { if !s.dup_selected.is_empty() { s.confirming_dup = true } }
+        Msg.CancelDupConfirm => { s.confirming_dup = false }
+        Msg.ConfirmDupTrash => {
+            s.confirming_dup = false
+            let to_trash: Vec<str> = []
+            for g in s.dup_groups {
+                let kept: u64 = 0
+                for fp in g.files { if !s.dup_selected.contains(fp) { kept = kept + 1 } }
+                if kept >= 1 {
+                    for fp in g.files { if s.dup_selected.contains(fp) { to_trash.push(fp.clone()) } }
+                }
+            }
+            s.banner = "Moving ${to_trash.len()} duplicate(s) to Trash…"
+            s.banner_is_error = false
+            dispatch_heavy(mut s, heavy_tx, Job.ExecDupTrash {
+                paths: move to_trash,
+                roots: s.dup_roots.clone(),
+                min_bytes: s.dup_min_mb * 1048576u64,
+                home: s.home.clone(),
+                db_path: s.db_path.clone(),
+                user: s.user.clone(),
+            })
+        }
+
+        // Applications
+        Msg.ScanApps => {
+            if !s.apps_scanning {
+                s.apps_scanning = true
+                dispatch_heavy(mut s, heavy_tx, Job.ScanApps { home: s.home.clone(), sort_mode: s.apps_sort })
+            }
+        }
+        Msg.SetAppsQuery { q } => { s.apps_query = move q }
+        Msg.ToggleAppsOnlyUnused => { s.apps_only_unused = !s.apps_only_unused }
+        Msg.CycleAppsUnusedDays => {
+            s.apps_unused_days = if s.apps_unused_days == 30 { 90 } else if s.apps_unused_days == 90 { 180 } else if s.apps_unused_days == 180 { 365 } else { 30 }
+        }
+        Msg.CycleAppsSort => {
+            s.apps_sort = (s.apps_sort + 1u8) % 4u8
+            sort_apps_in_place(mut s.apps, s.apps_sort)
+        }
+        Msg.RequestUninstall { idx } => {
+            s.pending_uninstall_idx = Option.Some(idx)
+            s.uninstall_inc_support = false
+            s.uninstall_inc_launch = idx < s.apps.len() && !s.apps[idx].launch_items.is_empty()
+        }
+        Msg.ToggleUninstallSupport => { s.uninstall_inc_support = !s.uninstall_inc_support }
+        Msg.ToggleUninstallLaunch => { s.uninstall_inc_launch = !s.uninstall_inc_launch }
+        Msg.CancelUninstall => { s.pending_uninstall_idx = Option.None }
+        Msg.ConfirmUninstall { include_leftovers, include_launch } => {
+            if s.pending_uninstall_idx is Option.Some(idx) {
+                if idx < s.apps.len() {
+                    let target = s.apps[idx].clone()
+                    s.pending_uninstall_idx = Option.None
+                    s.banner = "Uninstalling ${target.name}…"
+                    s.banner_is_error = false
+                    dispatch_heavy(mut s, heavy_tx, Job.ExecUninstall {
+                        app: move target,
+                        inc_leftovers: include_leftovers,
+                        inc_launch: include_launch,
+                        home: s.home.clone(),
+                        db_path: s.db_path.clone(),
+                        user: s.user.clone(),
+                        sort_mode: s.apps_sort,
+                    })
+                }
+            }
+        }
+
+        // Extensions
+        Msg.ScanExtensions => {
+            if !s.ext_scanning {
+                s.ext_scanning = true
+                dispatch_heavy(mut s, heavy_tx, Job.ScanExtensions { home: s.home.clone(), db_path: s.db_path.clone(), record: true })
+            }
+        }
+        Msg.SetExtFacet { f } => { s.ext_facet = if s.ext_facet == f { 0u8 } else { f } }
+        Msg.SetExtQuery { q } => { s.ext_query = move q }
+        Msg.ToggleExtFlagged => { s.ext_only_flagged = !s.ext_only_flagged }
+        Msg.ClearExtFilters => { s.ext_facet = 0u8; s.ext_query = ""; s.ext_only_flagged = false }
+        Msg.ToggleExtExpand { id } => {
+            if s.ext_expanded.contains(id) { let _ = s.ext_expanded.remove(id) }
+            else { let _ = s.ext_expanded.insert(move id) }
+        }
+        Msg.ToggleExtReviewed { idx } => {
+            if idx < s.extensions.len() {
+                let ex = s.extensions[idx].clone()
+                if ex.reviewed {
+                    core.remove_review_decision(s.db_path, ex.id)
+                } else {
+                    core.save_review_decision(s.db_path, ex.id, "browser_extension", "${ex.name} (${ex.browser})", "reviewed", ex.content_hash, "Reviewed by user")
+                }
+                s.ext_scanning = true
+                dispatch_heavy(mut s, heavy_tx, Job.ScanExtensions { home: s.home.clone(), db_path: s.db_path.clone(), record: false })
+            }
+        }
+        Msg.CopyExtReport => {
+            let lines: Vec<str> = ["# BigMac Browser Extension Analysis", ""]
+            for ex in s.extensions {
+                lines.push("- [${core.risk_label(ex.risk)}] ${ex.name} v${ex.version} (${ex.browser}) — ${ex.issues.len()} issue(s)")
+            }
+            copy_to_clipboard(core.redact_text(std.text.join(lines, "\n"), s.home, s.user))
+            s.banner = "Copied redacted browser extension report to clipboard."
+            s.banner_is_error = false
+        }
+
+        // Network & AdBlock
+        Msg.RefreshPosture => {
+            dispatch_fast(mut s, fast_tx, Job.RefreshPosture { db_path: s.db_path.clone() })
+        }
+        Msg.ScanNetwork => {
+            if !s.net_in_flight {
+                s.net_in_flight = true
+                dispatch_fast(mut s, fast_tx, Job.ScanNetwork { db_path: s.db_path.clone() })
+            }
+        }
+        Msg.ToggleNetLive => {
+            s.net_live = !s.net_live
+            if s.net_live && !s.net_in_flight {
+                s.net_in_flight = true
+                dispatch_fast(mut s, fast_tx, Job.ScanNetwork { db_path: s.db_path.clone() })
+            }
+        }
+        Msg.ToggleNetFirewallDrawer => { s.net_show_fw = !s.net_show_fw }
+        Msg.ApplyFirewallStealth => {
+            s.banner = "Requesting administrator permission to enable Firewall & Stealth Mode…"
+            s.banner_is_error = false
+            dispatch_heavy(mut s, heavy_tx, Job.ExecFirewall { db_path: s.db_path.clone(), home: s.home.clone(), user: s.user.clone() })
+        }
+        Msg.SetNetBlockIP { ip } => { s.net_block_ip_input = move ip }
+        Msg.SubmitBlockIP => {
+            let ip = s.net_block_ip_input.trim()
+            if !ip.is_empty() {
+                dispatch_heavy(mut s, heavy_tx, Job.ExecBlockIP { ip: move ip, db_path: s.db_path.clone(), home: s.home.clone(), user: s.user.clone() })
+            }
+        }
+        Msg.UnblockIP { ip } => {
+            dispatch_heavy(mut s, heavy_tx, Job.ExecUnblockIP { ip: move ip, db_path: s.db_path.clone(), home: s.home.clone(), user: s.user.clone() })
+        }
+        Msg.SetNetScope { scope } => { s.net_scope = scope }
+        Msg.SetNetQuery { q } => { s.net_query = move q }
+        Msg.ToggleNetFlagged => { s.net_only_flagged = !s.net_only_flagged }
+        Msg.KillProcess { pid } => {
+            dispatch_heavy(mut s, heavy_tx, Job.ExecKillPID { pid: move pid, db_path: s.db_path.clone(), home: s.home.clone(), user: s.user.clone() })
+        }
+
+        // Security Audit
+        Msg.ScanAudit => {
+            if !s.audit_scanning {
+                s.audit_scanning = true
+                dispatch_heavy(mut s, heavy_tx, Job.ScanAudit { home: s.home.clone(), db_path: s.db_path.clone() })
+            }
+        }
+        Msg.SetAuditFacet { f } => { s.audit_facet = if s.audit_facet == f { 0u8 } else { f } }
+        Msg.SetAuditQuery { q } => { s.audit_query = move q }
+        Msg.ToggleAuditSuspicious => { s.audit_only_suspicious = !s.audit_only_suspicious }
+        Msg.ClearAuditFilters => { s.audit_facet = 0u8; s.audit_query = ""; s.audit_only_suspicious = false }
+        Msg.ToggleAuditDismiss { idx } => {
+            if idx < s.audit_findings.len() {
+                let f = s.audit_findings[idx].clone()
+                if s.audit_dismissed.contains(f.id) {
+                    let _ = s.audit_dismissed.remove(f.id)
+                    core.remove_review_decision(s.db_path, f.id)
+                } else {
+                    let _ = s.audit_dismissed.insert(f.id.clone())
+                    core.save_review_decision(s.db_path, f.id, "audit_finding", f.title, "dismissed", f.content_hash, "Dismissed by user")
+                }
+                dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+            }
+        }
+        Msg.ToggleAuditHistory => { s.audit_show_history = !s.audit_show_history }
+
+        // Diagnostics & Settings
+        Msg.RefreshDiagnostics => {
+            dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+            s.banner = "Diagnostics refreshed."
+            s.banner_is_error = false
+        }
+        Msg.CopyBugReport => {
+            let md = core.export_diagnostics_markdown(s.db_path, s.home, s.user)
+            copy_to_clipboard(md)
+            s.banner = "Copied redacted diagnostic report to clipboard."
+            s.banner_is_error = false
+        }
+        Msg.ClearErrorLogs => {
+            core.clear_error_logs(s.db_path)
+            dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+            s.banner = "Cleared error logs."
+            s.banner_is_error = false
+        }
+        Msg.DismissBanner => { s.banner = ""; s.banner_is_error = false }
+    }
+}
+
+// MARK: - Exact Original BigMac Native Window Shell (`ContentView.swift`, Zero Numbers!)
+
+priv fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    let root_st = v.style(ui.Style { bg: Option.Some(C_CANVAS) })
+    // 38pt top padding cleanly clears macOS window traffic lights in the sidebar!
+    let side_st = v.style(ui.Style {
+        bg: Option.Some(C_SIDEBAR),
+        pad: ui.Insets { left: 12.0, top: 38.0, right: 12.0, bottom: 12.0 },
+        border: Option.Some(C_BORDER),
+        border_w: 1.0,
+    })
+    let main_st = v.style(ui.Style { bg: Option.Some(C_CANVAS), pad: pad_all(22.0) })
+    let sec_lbl = v.style(style_text(11.0, C_TERTIARY, ui.FACE_SEMIBOLD))
+
+    v.row("root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, style: root_st }) { mut v =>
+        // Left Sidebar (220pt — exact 1-to-1 with `ContentView.Sidebar`, no numbers!)
+        v.col("sidebar", ui.Box { w: ui.Sizing.Fixed { pt: 220.0 }, h: ui.Sizing.Fill, gap: 4.0, style: side_st }) { mut v =>
+            draw_nav_row(mut v, "nav_ov", "gauge.with.dots.needle.33percent", "Overview", "", C_SECONDARY, Pane.Overview, s.pane)
+
+            v.spacer("sp_s1", ui.Sizing.Fixed { pt: 1.0 }, ui.Sizing.Fixed { pt: 10.0 })
+            v.text("sec_cl", "  Cleanup", sec_lbl)
+            let cl_badge = if s.clean_scanning { "…" } else if s.clean_scanned && !s.clean_items.is_empty() { core.format_bytes(total_clean_bytes(s)) } else { "" }
+            draw_nav_row(mut v, "nav_cl", "sparkles", "Clean", cl_badge, C_SECONDARY, Pane.Clean, s.pane)
+            let dup_badge = if s.dup_scanning { "…" } else if s.dup_scanned && !s.dup_groups.is_empty() { core.format_bytes(total_dup_wasted(s)) } else { "" }
+            draw_nav_row(mut v, "nav_du", "square.on.square", "Duplicates", dup_badge, C_SECONDARY, Pane.Duplicates, s.pane)
+            let app_badge = if s.apps_scanning { "…" } else if s.apps_scanned && !s.apps.is_empty() { "${count_unused_apps(s)} unused" } else { "" }
+            draw_nav_row(mut v, "nav_ap", "square.grid.2x2", "Apps", app_badge, C_SECONDARY, Pane.Apps, s.pane)
+
+            v.spacer("sp_s2", ui.Sizing.Fixed { pt: 1.0 }, ui.Sizing.Fixed { pt: 10.0 })
+            v.text("sec_pr", "  Protection", sec_lbl)
+            let ad_badge = if s.posture.hosts_installed { "on" } else { "" }
+            draw_nav_row(mut v, "nav_ad", "hand.raised", "Ads & Pop-ups", ad_badge, C_GREEN, Pane.AdBlock, s.pane)
+
+            let ext_hi = count_ext_high(s)
+            let ext_ch = count_ext_changed(s)
+            let ext_badge = if s.ext_scanning { "…" } else if !s.ext_scanned { "" } else if ext_hi > 0 { "${ext_hi} high" } else if ext_ch > 0 { "${ext_ch} changed" } else { "${s.extensions.len()}" }
+            let ext_bcol = if ext_hi > 0 { C_RED } else if ext_ch > 0 { C_BLUE } else { C_SECONDARY }
+            draw_nav_row(mut v, "nav_ex", "puzzlepiece.extension", "Extensions", ext_badge, ext_bcol, Pane.Extensions, s.pane)
+
+            let net_badge = if s.net_live { "live" } else { "" }
+            draw_nav_row(mut v, "nav_nw", "point.3.connected.trianglepath.dotted", "Network", net_badge, C_GREEN, Pane.Network, s.pane)
+
+            let aud_hi: u64 = 0
+            let aud_md: u64 = 0
+            for f in s.audit_findings {
+                if !s.audit_dismissed.contains(f.id) {
+                    if f.severity is core.RiskLevel.High { aud_hi = aud_hi + 1 }
+                    else if f.severity is core.RiskLevel.Medium { aud_md = aud_md + 1 }
+                }
+            }
+            let aud_badge = if s.audit_scanning { "…" } else if !s.audit_scanned { "" } else if aud_hi > 0 { "${aud_hi} high" } else if aud_md > 0 { "${aud_md} review" } else { "clear" }
+            let aud_bcol = if aud_hi > 0 { C_RED } else if aud_md > 0 { C_ORANGE } else { C_GREEN }
+            draw_nav_row(mut v, "nav_au", "shield.lefthalf.filled", "Security", aud_badge, aud_bcol, Pane.Audit, s.pane)
+
+            v.spacer("sp_fill", ui.Sizing.Fixed { pt: 1.0 }, ui.Sizing.Fill)
+
+            let foot_st = v.style(style_text(11.5, C_SECONDARY))
+            v.row("side_foot", ui.Box { w: ui.Sizing.Fill, gap: 8.0, align: ui.Align.Center }) { mut v =>
+                if !s.logo_img.is_none() {
+                    let b_st = v.style(ui.Style { radius: 4.5 })
+                    v.image_styled("sf_logo", ui.Size { w: 18.0, h: 18.0 }, s.logo_img, b_st)
+                }
+                v.text("sf_tx", "Runs locally, on demand", foot_st)
+                v.spacer("sf_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                draw_icon_btn(mut v, "sf_gear", "gearshape", if s.pane is Pane.Settings { C_TEXT } else { C_SECONDARY }, Msg.SelectPane { pane: Pane.Settings })
+            }
+        }
+
+        // Right Content Area
+        v.scroll("content", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, style: main_st }) { mut v =>
+            v.col("pane_col", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, gap: 12.0 }) { mut v =>
+                if !s.banner.is_empty() {
+                    let b_st = v.style(style_callout(if s.banner_is_error { C_RED } else { C_BORDER }))
+                    let txt_st = v.style(style_text(12.5, if s.banner_is_error { C_RED } else { C_TEXT }, ui.FACE_MEDIUM))
+                    let ghost = v.style(style_btn_ghost())
+                    v.row("banner", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: b_st }) { mut v =>
+                        v.text("banner_t", s.banner, txt_st)
+                        v.spacer("b_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                        v.button_styled("banner_x", "Dismiss", ghost, Msg.DismissBanner)
+                    }
+                }
+
+                match s.pane {
+                    Pane.Overview => draw_overview(s, mut v),
+                    Pane.Clean => draw_clean(s, mut v),
+                    Pane.Duplicates => draw_duplicates(s, mut v),
+                    Pane.Apps => draw_apps(s, mut v),
+                    Pane.AdBlock => draw_adblock(s, mut v),
+                    Pane.Extensions => draw_extensions(s, mut v),
+                    Pane.Network => draw_network(s, mut v),
+                    Pane.Audit => draw_audit(s, mut v),
+                    Pane.Settings => draw_settings(s, mut v),
+                }
+            }
+        }
+    }
+}
+
+/// Full-row clickable sidebar nav item (`v.on_click` is the FIRST statement INSIDE `v.row`!).
+priv fn draw_nav_row(mut v: ui.View<Msg>, key: str, symbol: str, label: str, badge: str, badge_color: ui.Color, target: Pane, current: Pane) {
+    let active = target == current
+    let st = v.style(style_nav(active))
+    let lbl_st = v.style(ui.Style {
+        color: Option.Some(if active { C_TEXT } else { C_SECONDARY }),
+        hover_color: Option.Some(C_TEXT),
+        inherit_hover: true,
+        font: ui.Font { size_pt: 13.5, face: if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, explicit_face: true },
+    })
+    let ic_st = v.style(ui.Style {
+        color: Option.Some(if active { C_TEXT } else { C_SECONDARY }),
+        hover_color: Option.Some(C_TEXT),
+        inherit_hover: true,
+    })
+    let bdg_st = v.style(style_text(11.0, badge_color, ui.FACE_MEDIUM))
+    v.row(key, ui.Box { w: ui.Sizing.Fill, gap: 9.0, align: ui.Align.Center, style: st }) { mut v =>
+        v.on_click(Msg.SelectPane { pane: target })
+        v.describe(if active { ui.SELECTED } else { 0u8 }, label)
+        v.icon_styled(
+            "${key}_ic",
+            symbol,
+            ui.Size { w: 14.5, h: 14.5 },
+            ui.IconSpec {
+                kind: ui.IconKind.Symbol,
+                weight: if active { 2u8 } else { 1u8 },
+                tint: ui.IconTint.StyleInk,
+            },
+            ic_st,
+        )
+        v.text("${key}_tx", label, lbl_st)
+        v.spacer("${key}_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+        if !badge.is_empty() {
+            v.text("${key}_bd", badge, bdg_st)
+        }
+    }
+}
+
+// MARK: - CLI & Multithreaded Native macOS Runner Entrypoint
+
+priv fn write_line(s: str) needs { std.sys.Stdio } {
+    let b = std.bytes.of_str("${s}\n")
+    let _ = try { std.sys.Stdio.write_out(b.view_of())? } catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn run_cli(subcmd: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let home = core.home_dir()
+    let user = core.current_user()
+    let db = core.default_db_path(home)
+    if subcmd == "dev" || subcmd == "clean" {
+        let dev_only = subcmd == "dev"
+        let r = core.scan_all_clean(home, dev_only)
+        let total: u64 = 0
+        for it in r.items { if it.blocked.is_empty() { total = total + it.size_bytes } }
+        write_line("BigMac (${subcmd}): ${r.items.len()} items · ${core.format_bytes(total)} reclaimable")
+        let i: u64 = 0
+        while i < r.items.len() && i < 40 {
+            let it = r.items[i]
+            let tag = if !it.blocked.is_empty() { "[BLOCKED]" } else if core.item_needs_review(it) { "[REVIEW]" } else { "[SAFE]" }
+            write_line("  ${tag} ${core.format_bytes(it.size_bytes)}  ${it.name}  (${core.category_title(it.category)}) — ${it.detail}")
+            i = i + 1
+        }
+        for n in r.notes { write_line("  note: ${n}") }
+        return 0u8
+    }
+    if subcmd == "apps" {
+        let apps = core.scan_apps(home)
+        write_line("BigMac (apps): ${apps.len()} installed")
+        let i: u64 = 0
+        while i < apps.len() && i < 30 {
+            let a = apps[i]
+            let adm = if a.needs_admin { " [admin]" } else { "" }
+            write_line("  ${core.format_bytes(a.size_bytes)}  ${a.name} ${a.version}${adm} (${a.leftovers.len()} leftovers, ${a.launch_items.len()} launch items)")
+            i = i + 1
+        }
+        return 0u8
+    }
+    if subcmd == "extensions" {
+        let exts = core.scan_browser_extensions(home, db, true)
+        write_line("BigMac (extensions): ${exts.len()} analyzed")
+        for ex in exts {
+            write_line("  [${core.risk_label(ex.risk)}] ${ex.name} v${ex.version} (${ex.browser}) — ${ex.issues.len()} issue(s)")
+        }
+        return 0u8
+    }
+    if subcmd == "audit" {
+        let findings = core.run_security_audit(home, db)
+        write_line("BigMac (audit): ${findings.len()} observations")
+        for f in findings {
+            write_line("  [${core.risk_label(f.severity)}] [${f.kind}] ${f.title} — ${f.detail}")
+        }
+        return 0u8
+    }
+    if subcmd == "network" {
+        let p = core.read_firewall_posture(db)
+        let socks = core.scan_network_sockets()
+        write_line("BigMac (network): ${socks.len()} sockets · pf blocks=${p.blocked_ips.len()} · drifts=${p.drifts.len()}")
+        return 0u8
+    }
+    if subcmd == "diagnostics" {
+        write_line(core.export_diagnostics_markdown(db, home, user))
+        return 0u8
+    }
+    write_line("Usage: bigmac [--cli dev|clean|apps|extensions|audit|network|diagnostics]")
+    1u8
+}
+
+priv fn load_rgba_asset(rel_name: str, w: u64, h: u64) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Env } {
+    let expected = w * h * 4u64
+    let candidates: Vec<str> = []
+    if std.sys.Env.var("BIGMAC_ASSETS_DIR") is Option.Some(dir) {
+        if !dir.is_empty() { candidates.push("${dir}/${rel_name}") }
+    }
+    if std.sys.Env.arg0_bytes() is Option.Some(exe_b) {
+        let exe = exe_b.to_str() ?? ""
+        if !exe.is_empty() {
+            let exe_dir = core.dirname(exe)
+            if !exe_dir.is_empty() {
+                candidates.push("${exe_dir}/../Resources/assets/${rel_name}")
+                candidates.push("${exe_dir}/assets/${rel_name}")
+            }
+        }
+    }
+    candidates.push("assets/${rel_name}")
+    candidates.push("blood/assets/${rel_name}")
+    candidates.push("../assets/${rel_name}")
+    for p in candidates {
+        let bytes = try { std.sys.Fs.read(p)? } catch { std.sys.IoError { .. } => continue }
+        if bytes.len() == expected { return Option.Some(move bytes) }
+    }
+    Option.None
+}
+
+priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, ui.WindowHost, std.tasks.Tasks } {
+    let fast_ch = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move fast_ch)
+    let heavy_ch = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move heavy_ch)
+    let res_ch = std.sync.Channel.unbounded<JobResult>()
+    defer std.sync.Channel.release(move res_ch)
+
+    let fast_tx = fast_ch.sink()
+    defer std.sync.Sink.release(move fast_tx)
+    let heavy_tx = heavy_ch.sink()
+    defer std.sync.Sink.release(move heavy_tx)
+    let res_tx1 = res_ch.sink()
+    defer std.sync.Sink.release(move res_tx1)
+    let res_tx2 = res_tx1.share()
+    defer std.sync.Sink.release(move res_tx2)
+
+    let s = move state
+    // Kick off initial hardware + posture + SQLite read off-thread before window renders frame 1!
+    dispatch_fast(mut s, fast_tx, Job.InitAll { host: s.sys.hostname.clone(), home: s.home.clone(), db_path: s.db_path.clone() })
+
+    let exit_code: u8 = 0u8
+    fast_ch.with_receiver { fast_rx =>
+        heavy_ch.with_receiver { heavy_rx =>
+            scope {
+                let w_fast = fork {
+                    let frx = fast_rx.share()
+                    defer std.sync.Receiver.release(move frx)
+                    let ftx_res = res_tx1.share()
+                    defer std.sync.Sink.release(move ftx_res)
+                    loop {
+                        let job = try { frx.recv()? } catch { std.sync.ChannelClosed {} => break }
+                        let out = run_worker_job(move job)
+                        let _ = ftx_res.send(move out)
+                    }
+                }
+                let w_heavy = fork {
+                    let hrx = heavy_rx.share()
+                    defer std.sync.Receiver.release(move hrx)
+                    let htx_res = res_tx2.share()
+                    defer std.sync.Sink.release(move htx_res)
+                    loop {
+                        let job = try { hrx.recv()? } catch { std.sync.ChannelClosed {} => break }
+                        let out = run_worker_job(move job)
+                        let _ = htx_res.send(move out)
+                    }
+                }
+
+                let r = ui.app.Runner.open<ui.app.Main, Msg>()
+                defer r.close()
+                let opened = false
+                let clean = true
+                defer { if !clean { r.abort_turn() } }
+
+                while !r.should_exit() {
+                    clean = false
+                    r.sh.clear()
+                    r.sh.window(ui.app.MAIN, "BigMac", 1180.0, 780.0)
+                    if (s.pane is Pane.Overview) || ((s.pane is Pane.Network) && s.net_live) {
+                        r.sh.every("telemetry_tick", std.time.Duration { ns: 2000000000i64 }, Msg.Tick)
+                    }
+                    if s.in_flight > 0 {
+                        r.sh.every("worker_poll", std.time.Duration { ns: 50000000i64 }, Msg.PollResults)
+                    }
+                    r.reconcile_windows()
+                    if !opened {
+                        if !r.is_open(ui.app.MAIN) {
+                            clean = true
+                            exit_code = 2u8
+                            break
+                        }
+                        opened = true
+                        let logo_bytes = load_rgba_asset("app_icon.rgba", 256u64, 256u64)
+                        let relief_bytes = load_rgba_asset("burger_relief.rgba", 256u64, 256u64)
+                        let _ = r.with_window(ui.app.MAIN, |mut win| {
+                            if logo_bytes is Option.Some(lb) {
+                                s.logo_img = win.upload_image(lb.view_of(), 256u64, 256u64)
+                            }
+                            if relief_bytes is Option.Some(rb) {
+                                s.burger_img = win.upload_image(rb.view_of(), 256u64, 256u64)
+                            }
+                        })
+                    }
+                    let pump = r.begin_pre_shell()
+                    loop {
+                        match move pump {
+                            .Done => {
+                                if r.is_post_route() { break }
+                                if r.check_quit_after_step() {
+                                    clean = true
+                                    break
+                                }
+                                let qp = r.maybe_queue_quit()
+                                if !(qp is .Done) {
+                                    pump = move qp
+                                    continue
+                                }
+                                r.reconcile_wakes()
+                                r.begin_post_route()
+                                pump = r.poll_and_begin_route()
+                            }
+                            .Draw { slot } => {
+                                let leased = r.take_slot(slot)
+                                if move leased is .Some(lw) {
+                                    defer r.restore_slot(slot, move lw)
+                                    draw_app(s, mut lw.session.scene.draft)
+                                }
+                                pump = r.after_draw()
+                            }
+                            .On { slot, msg } => {
+                                let sink = r.begin_on_any(slot)
+                                on_msg(mut s, move msg, fast_tx, heavy_tx, res_ch, mut sink)
+                                pump = r.end_on_any(slot, move sink)
+                            }
+                            .ShellChange { .. } => {
+                                pump = .Done
+                            }
+                        }
+                    }
+                    clean = true
+                    if r.check_quit_after_step() { break }
+                }
+
+                fast_ch.close()
+                heavy_ch.close()
+                std.tasks.Task.join_ok(move w_fast)
+                std.tasks.Task.join_ok(move w_heavy)
+            }
+        }
+    }
+    exit_code
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() >= 1 && args[0] == "--cli" {
+            let sub = if args.len() >= 2 { args[1].clone() } else { "dev" }
+            return run_cli(sub)
+        }
+        let st = initial_state()
+        run_gui(move st)
+    }
+}

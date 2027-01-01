@@ -1,0 +1,1361 @@
+namespace core
+
+// MARK: - Smart Clean + Dev Cleaner (macOS)
+
+pub fn scan_all_clean(home: str, dev_only: bool = false) -> CleanReport needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let now = now_seconds()
+    let items: Vec<CleanItem> = []
+    let notes: Vec<str> = []
+    let denied: u64 = 0
+
+    // Scan developer categories FIRST so paths under ~/Library/Caches (Xcode, SwiftPM, Homebrew, pip, Playwright)
+    // keep their developer category & `is_dev = true` tag when deduplicating against UserCaches!
+    let dev_cats = [
+        CleanCategory.XcodeCaches,
+        CleanCategory.XcodeArchives,
+        CleanCategory.PackageCaches,
+        CleanCategory.Docker,
+        CleanCategory.Worktrees,
+        CleanCategory.LocalDatabases,
+    ]
+    for cat in dev_cats {
+        let r = scan_category(cat, home, now)
+        denied = denied + r.denied_count
+        for n in move r.notes { notes.push(move n) }
+        for it in move r.items { items.push(move it) }
+    }
+
+    if !dev_only {
+        let std_cats = [
+            CleanCategory.UserCaches,
+            CleanCategory.Logs,
+            CleanCategory.Trash,
+            CleanCategory.Screenshots,
+            CleanCategory.OldDownloads,
+            CleanCategory.LargeFiles,
+        ]
+        for cat in std_cats {
+            let r = scan_category(cat, home, now)
+            denied = denied + r.denied_count
+            for n in move r.notes { notes.push(move n) }
+            for it in move r.items { items.push(move it) }
+        }
+    }
+
+    // Deduplicate exact AND ancestor/descendant overlapping paths while preserving developer-priority order.
+    let seen: Set<str> = Set.new()
+    let kept_paths: Vec<str> = []
+    let deduped: Vec<CleanItem> = []
+    for it in move items {
+        let is_virtual = it.path.starts_with("docker:") || it.path.starts_with("sim:")
+        let key = if is_virtual {
+            it.id.clone()
+        } else {
+            strip_trailing_slash(std.path.normalize(it.path))
+        }
+        if !seen.insert(key.clone()) { continue }
+        if !is_virtual {
+            let overlaps = false
+            for kp in kept_paths {
+                if key.starts_with("${kp}/") || kp.starts_with("${key}/") {
+                    overlaps = true
+                    break
+                }
+            }
+            if overlaps { continue }
+            kept_paths.push(move key)
+        }
+        deduped.push(move it)
+    }
+
+    deduped.sort_by(|a, b| {
+        if a.size_bytes > b.size_bytes {
+            std.Ordering.Less
+        } else if a.size_bytes < b.size_bytes {
+            std.Ordering.Greater
+        } else {
+            std.Ordering.Equal
+        }
+    })
+
+    CleanReport { items: deduped, notes: notes, denied_count: denied }
+}
+
+pub fn scan_category(cat: CleanCategory, home: str, now_s: i64) -> CleanReport needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match cat {
+        CleanCategory.XcodeCaches => scan_xcode_caches(home, now_s),
+        CleanCategory.XcodeArchives => scan_xcode_archives_and_sims(home, now_s),
+        CleanCategory.PackageCaches => scan_package_caches(home, now_s),
+        CleanCategory.Docker => scan_docker(home, now_s),
+        CleanCategory.Worktrees => scan_dev_workspaces(home, now_s),
+        CleanCategory.LocalDatabases => scan_local_databases(home, now_s),
+        CleanCategory.UserCaches => scan_children_dirs(["${home}/Library/Caches"], cat, false, "App cache", now_s),
+        CleanCategory.Logs => scan_children_dirs(
+            ["${home}/Library/Logs"],
+            cat,
+            false,
+            "Log / crash report",
+            now_s,
+        ),
+        CleanCategory.Trash => scan_trash(home, now_s),
+        CleanCategory.Screenshots => scan_screenshots(home, now_s),
+        CleanCategory.OldDownloads => scan_old_downloads(home, now_s, 90),
+        CleanCategory.LargeFiles => scan_large_files(home, now_s, 500000000u64),
+    }
+}
+
+// MARK: - 1. Xcode & Dev Caches
+
+priv fn scan_xcode_caches(home: str, now_s: i64) -> CleanReport needs { std.sys.Fs } {
+    let items: Vec<CleanItem> = []
+    let denied: u64 = 0
+    let child_roots: Vec<(str, str)> = [
+        ("${home}/Library/Developer/Xcode/DerivedData", "Xcode DerivedData"),
+        ("${home}/Library/Developer/Xcode/iOS DeviceSupport", "iOS DeviceSupport symbols"),
+        ("${home}/Library/Developer/Xcode/watchOS DeviceSupport", "watchOS DeviceSupport symbols"),
+        ("${home}/Library/Developer/Xcode/tvOS DeviceSupport", "tvOS DeviceSupport symbols"),
+        ("${home}/Library/Developer/Xcode/visionOS DeviceSupport", "visionOS DeviceSupport symbols"),
+        ("${home}/Library/Developer/Xcode/macOS DeviceSupport", "macOS DeviceSupport symbols"),
+        ("${home}/Library/Developer/Xcode/iOS Device Logs", "iOS Device Logs"),
+        ("${home}/Library/Developer/Xcode/DocumentationCache", "Xcode Documentation Cache"),
+        ("${home}/Library/Developer/CoreSimulator/Caches", "CoreSimulator runtime cache"),
+    ]
+    for pair in child_roots {
+        let r = scan_children_dirs([pair.0.clone()], CleanCategory.XcodeCaches, true, pair.1, now_s)
+        denied = denied + r.denied_count
+        for it in move r.items { items.push(move it) }
+    }
+    let whole_roots: Vec<(str, str)> = [
+        ("${home}/Library/Caches/com.apple.dt.Xcode", "Xcode app cache"),
+        ("${home}/Library/Caches/org.swift.swiftpm", "Swift Package Manager cache"),
+        ("${home}/Library/Caches/com.apple.dt.XCTest", "XCTest cache"),
+        ("${home}/Library/Developer/Xcode/UserData/Previews/Simulator Devices", "Xcode Previews simulator cache"),
+    ]
+    for pair in whole_roots {
+        if is_real_dir(pair.0) {
+            let m = size_and_mtime(pair.0)
+            if m.denied { denied = denied + 1 }
+            if m.bytes > 0 {
+                items.push(CleanItem {
+                    id: "xcode:${pair.0}",
+                    path: pair.0.clone(),
+                    name: basename(pair.0),
+                    category: CleanCategory.XcodeCaches,
+                    is_dev: true,
+                    size_bytes: m.bytes,
+                    detail: "${pair.1} · ${format_age(m.latest_mtime_s, now_s)}",
+                    warning: "",
+                    mtime_s: m.latest_mtime_s,
+                    review: false,
+                    blocked: "",
+                    target: ActionTarget.File,
+                })
+            }
+        }
+    }
+    CleanReport { items: items, notes: [], denied_count: denied }
+}
+
+// MARK: - 2. Xcode Archives, Simulators & Runtimes
+
+pub fn scan_xcode_archives_and_sims(home: str, now_s: i64) -> CleanReport needs { std.sys.Fs, std.sys.Process } {
+    let items: Vec<CleanItem> = []
+    let notes: Vec<str> = []
+    let denied: u64 = 0
+
+    // A. .xcarchive builds (ALWAYS Review + explicit dSYM symbolication warning!)
+    let archives_root = "${home}/Library/Developer/Xcode/Archives"
+    if is_real_dir(archives_root) {
+        let top = try { std.sys.Fs.list(archives_root)? } catch { std.sys.IoError { .. } => [] }
+        for entry in top {
+            let p = std.path.join(archives_root, entry.name)
+            if entry.name.ends_with(".xcarchive") {
+                if inspect_xcarchive(p, now_s) is Option.Some(it) { items.push(move it) }
+            } else if entry.kind is std.sys.FileKind.Dir && is_real_dir(p) {
+                let kids = try { std.sys.Fs.list(p)? } catch { std.sys.IoError { .. } => [] }
+                for k in kids {
+                    if k.name.ends_with(".xcarchive") {
+                        let kp = std.path.join(p, k.name)
+                        if inspect_xcarchive(kp, now_s) is Option.Some(it) { items.push(move it) }
+                    }
+                }
+            }
+        }
+    }
+
+    // B. CoreSimulator devices via `xcrun simctl list devices -j` (ALL devices require Review; booted are Blocked)
+    let sim_res = run_cmd("/usr/bin/xcrun", ["simctl", "list", "devices", "-j"], 10000u64)
+    if sim_res.ok {
+        let sim_items = parse_simctl_devices_json(sim_res.stdout, home, now_s)
+        for it in move sim_items { items.push(move it) }
+    }
+
+    // C. CoreSimulator runtimes inventory (read-only guidance via `xcrun simctl runtime list -j`)
+    let rt_res = run_cmd("/usr/bin/xcrun", ["simctl", "runtime", "list", "-j"], 10000u64)
+    if rt_res.ok && rt_res.stdout.contains("sizeBytes") {
+        notes.push("Simulator runtimes can be managed via `xcrun simctl runtime list` or Xcode → Settings → Components.")
+    }
+
+    if items.is_empty() {
+        notes.push("No Xcode archives or large CoreSimulator devices found.")
+    }
+    CleanReport { items: items, notes: notes, denied_count: denied }
+}
+
+pub fn inspect_xcarchive(path: str, now_s: i64) -> Option<CleanItem> needs { std.sys.Fs, std.sys.Process } {
+    if !is_real_dir(path) { return Option.None }
+    let m = size_and_mtime(path, 5000u64)
+    if m.bytes == 0 { return Option.None }
+    let label = "Xcode archive · built ${format_age(m.latest_mtime_s, now_s)}"
+    let plist = "${path}/Info.plist"
+    if path_exists(plist) {
+        let pl = run_cmd("/usr/bin/plutil", ["-extract", "Name", "raw", plist], 3000u64)
+        let app_name = pl.stdout.trim()
+        if pl.ok && !app_name.is_empty() {
+            label = "Xcode archive · ${app_name} · built ${format_age(m.latest_mtime_s, now_s)}"
+        }
+    }
+    Option.Some(CleanItem {
+        id: "archive:${path}",
+        path: path.clone(),
+        name: basename(path),
+        category: CleanCategory.XcodeArchives,
+        is_dev: true,
+        size_bytes: m.bytes,
+        detail: label,
+        warning: "Contains release dSYMs needed to symbolicate crash logs for this build.",
+        mtime_s: m.latest_mtime_s,
+        review: true,
+        blocked: "",
+        target: ActionTarget.File,
+    })
+}
+
+pub fn parse_simctl_devices_json(json_text: str, home: str, now_s: i64) -> Vec<CleanItem> needs { std.sys.Fs } {
+    let out: Vec<CleanItem> = []
+    // Parse each device object cleanly from simctl JSON lines without fragile regexes.
+    let blocks = json_text.split("{")
+    for b in blocks {
+        if !b.contains("\"udid\"") { continue }
+        let udid = extract_json_str(b, "udid")
+        if udid.is_empty() { continue }
+        let name = extract_json_str(b, "name")
+        let state = extract_json_str(b, "state")
+        let avail = !b.contains("\"isAvailable\" : false") && !b.contains("\"isAvailable\":false")
+        let dev_dir = "${home}/Library/Developer/CoreSimulator/Devices/${udid}"
+        if !is_real_dir(dev_dir) { continue }
+        let m = size_and_mtime(dev_dir, 5000u64)
+        let min_bytes: u64 = if avail { 150000000u64 } else { 1u64 }
+        if m.bytes < min_bytes { continue }
+        let booted = state == "Booted"
+        let detail = if !avail {
+            "Unavailable simulator (old OS runtime) · ${name} · ${format_age(m.latest_mtime_s, now_s)}"
+        } else if booted {
+            "Booted simulator · ${name}"
+        } else {
+            "Simulator device · ${name} · ${format_age(m.latest_mtime_s, now_s)}"
+        }
+        out.push(CleanItem {
+            id: "sim:${udid}",
+            path: dev_dir,
+            name: if name.is_empty() { udid.clone() } else { "${name} (${udid})" },
+            category: CleanCategory.XcodeArchives,
+            is_dev: true,
+            size_bytes: m.bytes,
+            detail: detail,
+            warning: "Permanent deletion via `xcrun simctl delete` (removes app data and test databases inside this simulator).",
+            mtime_s: m.latest_mtime_s,
+            review: true,
+            blocked: if booted { "Shut down simulator before deleting" } else { "" },
+            target: ActionTarget.SimulatorDevice { udid: udid, name: name },
+        })
+    }
+    out
+}
+
+// MARK: - 3. Package & Toolchain Caches
+
+priv fn scan_package_caches(home: str, now_s: i64) -> CleanReport needs { std.sys.Fs } {
+    let items: Vec<CleanItem> = []
+    let denied: u64 = 0
+    // Safe regenerable caches
+    let safe_dirs: Vec<(str, str)> = [
+        ("${home}/.npm/_cacache", "npm cache"),
+        ("${home}/.yarn/berry/cache", "Yarn Berry cache"),
+        ("${home}/Library/pnpm/store", "pnpm store (macOS default)"),
+        ("${home}/.pnpm-store", "pnpm legacy store"),
+        ("${home}/.cache/pnpm", "pnpm metadata cache"),
+        ("${home}/.bun/install/cache", "Bun package cache"),
+        ("${home}/.gradle/caches", "Gradle build cache"),
+        ("${home}/.gradle/wrapper/dists", "Gradle wrapper distributions"),
+        ("${home}/.nuget/packages", "NuGet package cache"),
+        ("${home}/.cache/pip", "pip cache"),
+        ("${home}/Library/Caches/pip", "pip macOS cache"),
+        ("${home}/.cache/uv", "uv Python cache"),
+        ("${home}/.cargo/registry/cache", "Cargo registry archives"),
+        ("${home}/.cargo/registry/src", "Cargo extracted sources"),
+        ("${home}/.cargo/git/checkouts", "Cargo git checkouts"),
+        ("${home}/go/pkg/mod/cache", "Go module cache"),
+        ("${home}/Library/Caches/go-build", "Go build cache"),
+        ("${home}/Library/Caches/Homebrew", "Homebrew downloads cache"),
+        ("${home}/Library/Caches/ms-playwright", "Playwright browser binaries"),
+        ("${home}/.cocoapods/repos", "CocoaPods specs repo"),
+        ("${home}/Library/Caches/CocoaPods", "CocoaPods cache"),
+    ]
+    for pair in safe_dirs {
+        if is_real_dir(pair.0) {
+            let m = size_and_mtime(pair.0)
+            if m.denied { denied = denied + 1 }
+            if m.bytes > 0 {
+                items.push(CleanItem {
+                    id: "pkg:${pair.0}",
+                    path: pair.0.clone(),
+                    name: basename(pair.0),
+                    category: CleanCategory.PackageCaches,
+                    is_dev: true,
+                    size_bytes: m.bytes,
+                    detail: "${pair.1} · ${format_age(m.latest_mtime_s, now_s)}",
+                    warning: "",
+                    mtime_s: m.latest_mtime_s,
+                    review: false,
+                    blocked: "",
+                    target: ActionTarget.File,
+                })
+            }
+        }
+    }
+    // Review-required caches (locally installed artifacts, huge ML weights, Android SDK/AVDs)
+    let review_dirs: Vec<(str, str, str)> = [
+        ("${home}/.m2/repository", "Maven local repository", "May contain locally installed artifacts unavailable on remote repos."),
+        ("${home}/.cache/huggingface/hub", "HuggingFace model cache", "Large ML model weights — slow to re-download."),
+        ("${home}/Library/Android/sdk", "Android SDK / NDK / system images", "Manage individual SDKs/AVDs in Android Studio or sdkmanager."),
+    ]
+    for triple in review_dirs {
+        if is_real_dir(triple.0) {
+            let m = size_and_mtime(triple.0)
+            if m.denied { denied = denied + 1 }
+            if m.bytes > 0 {
+                items.push(CleanItem {
+                    id: "pkg-rev:${triple.0}",
+                    path: triple.0.clone(),
+                    name: basename(triple.0),
+                    category: CleanCategory.PackageCaches,
+                    is_dev: true,
+                    size_bytes: m.bytes,
+                    detail: "${triple.1} · ${format_age(m.latest_mtime_s, now_s)}",
+                    warning: triple.2.clone(),
+                    mtime_s: m.latest_mtime_s,
+                    review: true,
+                    blocked: "",
+                    target: ActionTarget.File,
+                })
+            }
+        }
+    }
+    CleanReport { items: items, notes: [], denied_count: denied }
+}
+
+// MARK: - 4. Docker (Context-Pinned, Writable-Accurate, Safe Stop, Inspection-Only VM Disks)
+
+pub fn scan_docker(home: str, now_s: i64) -> CleanReport needs { std.sys.Fs, std.sys.Process } {
+    let items: Vec<CleanItem> = []
+    let notes: Vec<str> = []
+
+    // Always inspect on-disk VM disk images (Docker Desktop, OrbStack, Colima) as inspection-only!
+    let vm_items = scan_docker_vm_disks(home, now_s)
+    for v in move vm_items { items.push(move v) }
+
+    let ver = run_cmd("docker", ["version", "--format", "{{.Server.Version}}"], 6000u64)
+    if !ver.ok {
+        notes.push("Docker daemon isn't running — start Docker Desktop / OrbStack / Colima to inspect or prune containers, images, and volumes.")
+        return CleanReport { items: items, notes: notes, denied_count: 0 }
+    }
+
+    let ctx_res = run_cmd("docker", ["context", "show"], 5000u64)
+    let ctx = if ctx_res.ok && !ctx_res.stdout.trim().is_empty() { ctx_res.stdout.trim() } else { "default" }
+    let is_local_ctx = is_local_docker_context(ctx)
+    if !is_local_ctx {
+        notes.push("Active Docker context '${ctx}' may point to a remote host — destructive Docker actions are blocked for safety.")
+    }
+
+    // 1. Running / long-running containers (pinned to `ctx`; report WRITABLE layer size only!)
+    let run_ps = run_cmd("docker", ["--context", ctx.clone(), "ps", "--size", "--filter", "status=running", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Size}}\t{{.Status}}"], 10000u64)
+    if run_ps.ok {
+        for line in run_ps.stdout.lines() {
+            let f = line.split("\t")
+            if f.len() < 5 { continue }
+            let writable = parse_docker_size(f[3])
+            let long_up = is_long_running_docker_status(f[4])
+            if !long_up && writable < 50000000u64 { continue }
+            items.push(CleanItem {
+                id: "docker:running:${f[0]}",
+                path: "docker:/running/${f[1]}",
+                name: "running/${f[1]}",
+                category: CleanCategory.Docker,
+                is_dev: true,
+                size_bytes: writable,
+                detail: "Running container (${f[2]}) · ${f[4]} · writable ${format_bytes(writable)} · ctx=${ctx}",
+                warning: "Gracefully stops container before removing; aborts if stop fails.",
+                mtime_s: now_s,
+                review: true,
+                blocked: if is_local_ctx { "" } else { "Remote Docker context '${ctx}' — switch to local context first" },
+                target: ActionTarget.DockerRunningContainer { id: f[0].clone(), name: f[1].clone(), context: ctx.clone() },
+            })
+        }
+    }
+
+    // 2. Stopped, created, paused, or dead containers (pinned to `ctx`)
+    let stop_ps = run_cmd(
+        "docker",
+        ["--context", ctx.clone(), "ps", "-a", "--size", "--filter", "status=exited", "--filter", "status=created", "--filter", "status=paused", "--filter", "status=dead", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Size}}\t{{.Status}}"],
+        10000u64,
+    )
+    if stop_ps.ok {
+        for line in stop_ps.stdout.lines() {
+            let f = line.split("\t")
+            if f.len() < 5 { continue }
+            let writable = parse_docker_size(f[3])
+            items.push(CleanItem {
+                id: "docker:stopped:${f[0]}",
+                path: "docker:/container/${f[1]}",
+                name: "container/${f[1]}",
+                category: CleanCategory.Docker,
+                is_dev: true,
+                size_bytes: writable,
+                detail: "Stopped container (${f[2]}) · ${f[4]} · writable ${format_bytes(writable)}",
+                warning: "Permanent container removal.",
+                mtime_s: now_s,
+                review: true,
+                blocked: if is_local_ctx { "" } else { "Remote Docker context '${ctx}'" },
+                target: ActionTarget.DockerStoppedContainer { id: f[0].clone(), context: ctx.clone() },
+            })
+        }
+    }
+
+    // 3. Unused images (deduplicated by immutable SHA ID, pinned to `ctx`!)
+    let used_images = collect_used_docker_images(ctx)
+    if used_images.known {
+        let imgs = run_cmd("docker", ["--context", ctx.clone(), "images", "--no-trunc", "--format", "{{.ID}}\t{{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}"], 10000u64)
+        let seen_img: Set<str> = Set.new()
+        if imgs.ok {
+            for line in imgs.stdout.lines() {
+                let f = line.split("\t")
+                if f.len() < 4 { continue }
+                if used_images.ids.contains(f[0]) { continue }
+                if !seen_img.insert(f[0].clone()) { continue }
+                let dangling = f[1].starts_with("<none>")
+                let label = if dangling { "dangling:${short_id(f[0])}" } else { f[1].clone() }
+                items.push(CleanItem {
+                    id: "docker:image:${f[0]}",
+                    path: "docker:/image/${label}",
+                    name: "image/${label}",
+                    category: CleanCategory.Docker,
+                    is_dev: true,
+                    size_bytes: parse_docker_size(f[2]),
+                    detail: if dangling { "Dangling image · ${f[3]}" } else { "Unused image · ${f[3]}" },
+                    warning: "Shared layers may reduce actual reclaimed host space.",
+                    mtime_s: now_s,
+                    review: true,
+                    blocked: if is_local_ctx { "" } else { "Remote Docker context '${ctx}'" },
+                    target: ActionTarget.DockerImage { id: f[0].clone(), context: ctx.clone() },
+                })
+            }
+        }
+    }
+
+    // 4. Dangling volumes with real sizes from `docker system df -v` (pinned to `ctx`)
+    let dfv = run_cmd("docker", ["--context", ctx.clone(), "system", "df", "-v"], 12000u64)
+    let vol_sizes = parse_docker_volume_sizes(dfv.stdout)
+    let vols = run_cmd("docker", ["--context", ctx.clone(), "volume", "ls", "-q", "--filter", "dangling=true"], 8000u64)
+    if vols.ok {
+        for vname in vols.stdout.lines() {
+            let v = vname.trim()
+            if v.is_empty() { continue }
+            let bytes = vol_sizes.lookup(v) ?? 0u64
+            items.push(CleanItem {
+                id: "docker:volume:${v}",
+                path: "docker:/volume/${v}",
+                name: "volume/${v}",
+                category: CleanCategory.Docker,
+                is_dev: true,
+                size_bytes: bytes,
+                detail: "Unattached Docker volume (may contain database data)",
+                warning: "Permanent volume deletion — cannot be restored from Trash.",
+                mtime_s: now_s,
+                review: true,
+                blocked: if is_local_ctx { "" } else { "Remote Docker context '${ctx}'" },
+                target: ActionTarget.DockerVolume { name: v, context: ctx.clone() },
+            })
+        }
+    }
+
+    // 5. Reclaimable build cache (safe, regenerable, pinned to `ctx`)
+    let df = run_cmd("docker", ["--context", ctx.clone(), "system", "df", "--format", "{{.Type}}\t{{.Reclaimable}}"], 8000u64)
+    if df.ok {
+        for line in df.stdout.lines() {
+            let f = line.split("\t")
+            if f.len() == 2 && f[0] == "Build Cache" {
+                let bytes = parse_docker_size(f[1])
+                if bytes > 0 {
+                    items.push(CleanItem {
+                        id: "docker:buildcache",
+                        path: "docker:/build-cache",
+                        name: "build-cache",
+                        category: CleanCategory.Docker,
+                        is_dev: true,
+                        size_bytes: bytes,
+                        detail: "Reclaimable Docker BuildKit cache (ctx=${ctx})",
+                        warning: "",
+                        mtime_s: now_s,
+                        review: false,
+                        blocked: if is_local_ctx { "" } else { "Remote Docker context '${ctx}'" },
+                        target: ActionTarget.DockerBuildCache { context: ctx.clone() },
+                    })
+                }
+            }
+        }
+    }
+
+    CleanReport { items: items, notes: notes, denied_count: 0 }
+}
+
+pub fn scan_docker_vm_disks(home: str, now_s: i64) -> Vec<CleanItem> needs { std.sys.Fs, std.sys.Process } {
+    let candidates: Vec<(str, str)> = [
+        ("${home}/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw", "Docker Desktop"),
+        ("${home}/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.qcow2", "Docker Desktop"),
+        ("${home}/.orbstack/data/data.img", "OrbStack"),
+    ]
+    let colima_root = "${home}/.colima/_lima"
+    if is_real_dir(colima_root) {
+        let kids = try { std.sys.Fs.list(colima_root)? } catch { std.sys.IoError { .. } => [] }
+        for k in kids {
+            if k.kind is std.sys.FileKind.Dir {
+                candidates.push(("${colima_root}/${k.name}/diffdisk", "Colima (${k.name})"))
+            }
+        }
+    }
+    let out: Vec<CleanItem> = []
+    for pair in candidates {
+        if !path_exists(pair.0) { continue }
+        let m = size_and_mtime(pair.0, 2u64)
+        // Use physical allocated 512-byte blocks (`stat -f %b`) so sparse VM disks don't inflate to 1 TB+
+        let phys = m.bytes
+        let bs = run_cmd("/usr/bin/stat", ["-f", "%b", pair.0.clone()], 2000u64)
+        if bs.ok {
+            let blks = std.num.parse_u64(bs.stdout.trim()) ?? 0u64
+            if blks > 0 { phys = blks * 512u64 }
+        }
+        if phys == 0 { continue }
+        out.push(CleanItem {
+            id: "vmdisk:${pair.0}",
+            path: pair.0.clone(),
+            name: basename(pair.0),
+            category: CleanCategory.Docker,
+            is_dev: true,
+            size_bytes: phys,
+            detail: "${pair.1} VM disk image (physical footprint) · ${format_age(m.latest_mtime_s, now_s)}",
+            warning: "Inspection-only: use ${pair.1}'s built-in Disk Reclaim / Clean Data to shrink safely without corrupting VM state.",
+            mtime_s: m.latest_mtime_s,
+            review: true,
+            blocked: "Inspection-only — shrink or reset inside ${pair.1}",
+            target: ActionTarget.VmDiskInspectionOnly { runtime: pair.1.clone() },
+        })
+    }
+    out
+}
+
+priv struct UsedImageSet {
+    known: bool,
+    ids: Set<str>,
+}
+
+priv fn collect_used_docker_images(ctx: str) -> UsedImageSet needs { std.sys.Process, std.sys.Fs } {
+    let ids_set: Set<str> = Set.new()
+    let ps = run_cmd("docker", ["--context", ctx.clone(), "ps", "-aq", "--no-trunc"], 8000u64)
+    if !ps.ok {
+        return UsedImageSet { known: false, ids: ids_set }
+    }
+    let cids: Vec<str> = []
+    for line in ps.stdout.lines() {
+        let t = line.trim()
+        if !t.is_empty() { cids.push(move t) }
+    }
+    if cids.is_empty() {
+        return UsedImageSet { known: true, ids: ids_set }
+    }
+    let args: Vec<str> = ["--context", ctx.clone(), "inspect", "--format", "{{.Image}}"]
+    for c in cids { args.push(c.clone()) }
+    let insp = run_cmd("docker", args, 10000u64)
+    if !insp.ok {
+        return UsedImageSet { known: false, ids: ids_set }
+    }
+    for line in insp.stdout.lines() {
+        let t = line.trim()
+        if !t.is_empty() { ids_set.insert(move t) }
+    }
+    UsedImageSet { known: true, ids: ids_set }
+}
+
+pub fn is_local_docker_context(ctx: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let res = run_cmd("docker", ["context", "inspect", ctx.clone(), "--format", "{{.Endpoints.docker.Host}}"], 5000u64)
+    if !res.ok { return false }
+    let host = res.stdout.trim()
+    host.is_empty() || host.starts_with("unix://")
+}
+
+pub fn is_long_running_docker_status(status: str) -> bool {
+    let s = status.trim()
+    if !s.starts_with("Up ") { return false }
+    if s.contains("week") || s.contains("month") || s.contains("year") { return true }
+    let words = s.split(" ")
+    let i: u64 = 0
+    while i + 1 < words.len() {
+        if words[i + 1].starts_with("day") {
+            let n = std.num.parse_u64(words[i]) ?? 0u64
+            if n >= 2 { return true }
+        }
+        i = i + 1
+    }
+    false
+}
+
+pub fn parse_docker_volume_sizes(df_verbose: str) -> Map<str, u64> {
+    let map: Map<str, u64> = Map.new()
+    let in_vols = false
+    for raw in df_verbose.lines() {
+        let line = raw.trim()
+        if line.starts_with("Local Volumes space usage:") { in_vols = true; continue }
+        if in_vols && line.starts_with("Build cache usage:") { break }
+        if !in_vols || line.is_empty() || line.starts_with("VOLUME NAME") { continue }
+        let cols: Vec<str> = []
+        for tok in line.split(" ") {
+            let t = tok.trim()
+            if !t.is_empty() { cols.push(move t) }
+        }
+        if cols.len() >= 3 {
+            map.insert(cols[0].clone(), parse_docker_size(cols[2]))
+        }
+    }
+    map
+}
+
+pub fn parse_docker_size(s: str) -> u64 {
+    let first = s.trim().split(" ")[0]
+    let units: Vec<(str, u64)> = [
+        ("TB", 1000000000000u64),
+        ("GB", 1000000000u64),
+        ("MB", 1000000u64),
+        ("kB", 1000u64),
+        ("KB", 1000u64),
+        ("B", 1u64),
+    ]
+    for pair in units {
+        if first.ends_with(pair.0) {
+            let num_len = first.len() - pair.0.len()
+            let num_s: view str = first[0..num_len]
+            let f = std.num.parse_f64(num_s.to_owned()) ?? 0.0
+            if f <= 0.0 { return 0u64 }
+            let scaled = f * pair.1.to_f64()
+            return scaled.to_u64()
+        }
+    }
+    0u64
+}
+
+priv fn short_id(id: str) -> str {
+    let n = id.len()
+    if n <= 12 { return id.clone() }
+    let tail: view str = id[(n - 12)..n]
+    tail.to_owned()
+}
+
+// MARK: - 5. Git Worktrees & Repo Build Artifacts
+
+pub fn scan_dev_workspaces(home: str, now_s: i64) -> CleanReport needs { std.sys.Fs, std.sys.Process } {
+    let candidates = [
+        "${home}/Documents/projects",
+        "${home}/Documents/Projects",
+        "${home}/Projects",
+        "${home}/Developer",
+        "${home}/Code",
+        "${home}/src",
+        "${home}/work",
+        "${home}/repos",
+    ]
+    let roots: Vec<str> = []
+    let seen_r: Set<str> = Set.new()
+    for c in candidates {
+        if is_real_dir(c) {
+            let key = strip_trailing_slash(std.path.normalize(c))
+            if seen_r.insert(move key) { roots.push(c.clone()) }
+        }
+    }
+    scan_dev_workspaces_in(roots, home, now_s, 30, 0u64)
+}
+
+pub fn scan_dev_workspaces_in(
+    roots: Vec<str>,
+    home: str,
+    now_s: i64,
+    inactive_days: i64 = 30,
+    min_build_override: u64 = 0u64,
+) -> CleanReport needs { std.sys.Fs, std.sys.Process } {
+    let items: Vec<CleanItem> = []
+    let notes: Vec<str> = []
+    let denied: u64 = 0
+    if roots.is_empty() {
+        notes.push("No developer roots (~/Documents/projects, ~/Projects, ~/Developer, ~/Code) found.")
+        return CleanReport { items: items, notes: notes, denied_count: 0 }
+    }
+
+    let cutoff = now_s - (inactive_days * 86400)
+    let seen_wt: Set<str> = Set.new()
+    let seen_path: Set<str> = Set.new()
+    let stack: Vec<(str, u64)> = []
+    for r in roots { stack.push((r.clone(), 0u64)) }
+
+    while !stack.is_empty() {
+        let cur = try { stack.pop()? } catch { std.NotFound { .. } => break }
+        let dir = cur.0
+        let depth = cur.1
+        if depth > 4 { continue }
+        let entries = try { std.sys.Fs.list(dir)? } catch {
+            std.sys.IoError { .. } => {
+                denied = denied + 1
+                continue
+            }
+        }
+        for e in entries {
+            let child = std.path.join(dir, e.name)
+            if e.kind is std.sys.FileKind.Symlink { continue }
+            if e.kind is std.sys.FileKind.Dir {
+                if e.name == ".git" {
+                    // Use official `git worktree list --porcelain` so relative paths & lock state are authoritative!
+                    let wts = inspect_repo_worktrees(dir, now_s)
+                    for wt in move wts {
+                        let k = strip_trailing_slash(std.path.normalize(wt.path))
+                        if seen_wt.insert(move k) {
+                            items.push(move wt)
+                        }
+                    }
+                    continue
+                }
+                // Build archives (.xcarchive)
+                if e.name.ends_with(".xcarchive") {
+                    if inspect_xcarchive(child, now_s) is Option.Some(arc) {
+                        if seen_path.insert(arc.path.clone()) { items.push(move arc) }
+                    }
+                    continue
+                }
+                // Verified regenerable build dirs
+                if e.name == ".build" && path_exists("${dir}/Package.swift") {
+                    maybe_add_build_dir(mut items, mut seen_path, child, "SwiftPM .build cache", basename(dir), if min_build_override > 0 { min_build_override } else { 50000000u64 }, false, 0, now_s)
+                    continue
+                }
+                if e.name == "target" && (path_exists("${dir}/Cargo.toml") || path_exists("${dir}/pom.xml")) {
+                    maybe_add_build_dir(mut items, mut seen_path, child, "Rust/Maven target", basename(dir), if min_build_override > 0 { min_build_override } else { 100000000u64 }, false, 0, now_s)
+                    continue
+                }
+                if e.name == ".next" || e.name == ".nuxt" || e.name == ".turbo" || e.name == ".parcel-cache" {
+                    maybe_add_build_dir(mut items, mut seen_path, child, "Frontend build cache (${e.name})", basename(dir), if min_build_override > 0 { min_build_override } else { 50000000u64 }, false, 0, now_s)
+                    continue
+                }
+                if e.name == "node_modules" || e.name == ".venv" || e.name == "venv" {
+                    maybe_add_build_dir(mut items, mut seen_path, child, "Inactive ${e.name}", basename(dir), if min_build_override > 0 { min_build_override } else { 100000000u64 }, true, cutoff, now_s)
+                    continue
+                }
+                if e.name.ends_with(".app") || e.name.ends_with(".xcodeproj") || e.name.ends_with(".xcworkspace") || e.name == "__pycache__" {
+                    continue
+                }
+                if depth < 4 && is_real_dir(child) {
+                    stack.push((move child, depth + 1))
+                }
+            } else if e.kind is std.sys.FileKind.File {
+                let ext = path_ext(e.name)
+                if ext == "ipa" || ext == "apk" || ext == "aab" {
+                    let st = try { std.sys.Fs.stat(child)? } catch { std.sys.IoError { .. } => continue }
+                    let min_b = if min_build_override > 0 { min_build_override } else { 20000000u64 }
+                    if st.len >= min_b && seen_path.insert(child.clone()) {
+                        let mt = st.modified.ns / 1000000000
+                        items.push(CleanItem {
+                            id: "archive-file:${child}",
+                            path: child.clone(),
+                            name: e.name.clone(),
+                            category: CleanCategory.Worktrees,
+                            is_dev: true,
+                            size_bytes: st.len,
+                            detail: "Build archive (.${ext}) in ${basename(dir)} · ${format_age(mt, now_s)}",
+                            warning: "Build artifact — check if still needed for release or testing.",
+                            mtime_s: mt,
+                            review: true,
+                            blocked: "",
+                            target: ActionTarget.File,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = home
+    if items.is_empty() {
+        notes.push("No linked git worktrees or large repo build caches found.")
+    }
+    CleanReport { items: items, notes: notes, denied_count: denied }
+}
+
+priv fn maybe_add_build_dir(
+    mut items: Vec<CleanItem>,
+    mut seen: Set<str>,
+    path: str,
+    label: str,
+    repo_name: str,
+    min_bytes: u64,
+    require_inactive: bool,
+    cutoff_s: i64,
+    now_s: i64,
+) needs { std.sys.Fs } {
+    if !is_real_dir(path) { return }
+    let key = strip_trailing_slash(std.path.normalize(path))
+    if !seen.insert(move key) { return }
+    let m = size_and_mtime(path, 5000u64)
+    if m.bytes < min_bytes { return }
+    if require_inactive && m.latest_mtime_s >= cutoff_s { return }
+    items.push(CleanItem {
+        id: "build:${path}",
+        path: path.clone(),
+        name: basename(path),
+        category: CleanCategory.Worktrees,
+        is_dev: true,
+        size_bytes: m.bytes,
+        detail: "${label} in ${repo_name} · ${format_age(m.latest_mtime_s, now_s)}",
+        warning: if require_inactive { "Reinstall with npm/pnpm/uv if you resume this project." } else { "" },
+        mtime_s: m.latest_mtime_s,
+        review: require_inactive || m.denied,
+        blocked: "",
+        target: ActionTarget.File,
+    })
+}
+
+/// Discovers linked worktrees via `git worktree list --porcelain` (skipping the main checkout).
+/// Enforces Codex P1 safety rules: failed inspection -> Unknown (blocked), locked -> blocked,
+/// whole worktrees ALWAYS require Review and never run broad `git worktree prune`.
+pub fn inspect_repo_worktrees(repo_root: str, now_s: i64) -> Vec<CleanItem> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<CleanItem> = []
+    let res = run_cmd("/usr/bin/git", ["-C", repo_root.clone(), "worktree", "list", "--porcelain"], 5000u64)
+    if !res.ok { return out }
+
+    let main_norm = strip_trailing_slash(std.path.normalize(repo_root))
+    let cur_path = ""
+    let cur_branch = "detached"
+    let cur_locked = false
+    let cur_prunable = false
+    let is_first = true
+
+    for raw in res.stdout.lines() {
+        let line = raw.trim()
+        if line.is_empty() {
+            flush_worktree(repo_root, main_norm, cur_path, cur_branch, cur_locked, cur_prunable, is_first, now_s, mut out)
+            if !cur_path.is_empty() { is_first = false }
+            cur_path = ""
+            cur_branch = "detached"
+            cur_locked = false
+            cur_prunable = false
+        } else if line.starts_with("worktree ") {
+            let tail: view str = line[9..line.len()]
+            cur_path = tail.to_owned()
+        } else if line.starts_with("branch refs/heads/") {
+            let tail: view str = line[18..line.len()]
+            cur_branch = tail.to_owned()
+        } else if line.starts_with("locked") {
+            cur_locked = true
+        } else if line.starts_with("prunable") {
+            cur_prunable = true
+        }
+    }
+    if !cur_path.is_empty() {
+        flush_worktree(repo_root, main_norm, cur_path, cur_branch, cur_locked, cur_prunable, is_first, now_s, mut out)
+    }
+    out
+}
+
+priv fn flush_worktree(
+    repo_root: str,
+    main_norm: str,
+    wt_path: str,
+    branch: str,
+    locked: bool,
+    prunable: bool,
+    first: bool,
+    now_s: i64,
+    mut list: Vec<CleanItem>,
+) needs { std.sys.Fs, std.sys.Process } {
+    if first || wt_path.is_empty() || prunable { return }
+    let norm = strip_trailing_slash(std.path.normalize(wt_path))
+    if norm == main_norm || !is_real_dir(norm) { return }
+    // Verify reciprocal `.git` file exists inside worktree before trusting path.
+    if !path_exists("${norm}/.git") { return }
+
+    let state = if locked {
+        WorktreeState.Locked
+    } else {
+        let st = run_cmd("/usr/bin/git", ["-C", norm.clone(), "status", "--porcelain"], 5000u64)
+        if !st.ok {
+            WorktreeState.Unknown
+        } else if !st.stdout.trim().is_empty() {
+            WorktreeState.Dirty
+        } else {
+            WorktreeState.Clean
+        }
+    }
+
+    let m = size_and_mtime(norm, 5000u64)
+    let repo_name = basename(repo_root)
+    let state_str = match state {
+        WorktreeState.Clean => "clean",
+        WorktreeState.Dirty => "uncommitted changes",
+        WorktreeState.Locked => "locked",
+        WorktreeState.Unknown => "status unknown (git check failed)",
+    }
+    let blocked = match state {
+        WorktreeState.Locked => "Worktree is locked (`git worktree unlock` first)",
+        WorktreeState.Unknown => "Blocked: git status failed — inspect manually before removing",
+        _ => "",
+    }
+    list.push(CleanItem {
+        id: "worktree:${norm}",
+        path: norm.clone(),
+        name: basename(norm),
+        category: CleanCategory.Worktrees,
+        is_dev: true,
+        size_bytes: m.bytes,
+        detail: "Git worktree of ${repo_name} (${branch}) · ${state_str} · ${format_age(m.latest_mtime_s, now_s)}",
+        warning: "Moves checkout folder to Trash without pruning git metadata so refs and history stay recoverable.",
+        mtime_s: m.latest_mtime_s,
+        review: true,
+        blocked: blocked,
+        target: ActionTarget.GitWorktree {
+            repo_root: main_norm.clone(),
+            worktree_path: norm,
+            branch: branch.clone(),
+            state: state,
+        },
+    })
+}
+
+// MARK: - 6. Local Databases & Standard Categories
+
+priv fn scan_local_databases(home: str, now_s: i64) -> CleanReport needs { std.sys.Fs, std.sys.Process } {
+    let items: Vec<CleanItem> = []
+    let specs: Vec<(str, str, str)> = [
+        ("PostgreSQL", "postgres", "/opt/homebrew/var/postgresql@16"),
+        ("PostgreSQL", "postgres", "/opt/homebrew/var/postgresql@15"),
+        ("PostgreSQL", "postgres", "/opt/homebrew/var/postgresql@14"),
+        ("PostgreSQL", "postgres", "/opt/homebrew/var/postgres"),
+        ("MySQL/MariaDB", "mysqld", "/opt/homebrew/var/mysql"),
+        ("MongoDB", "mongod", "/opt/homebrew/var/mongodb"),
+        ("Redis", "redis-server", "/opt/homebrew/var/db/redis"),
+    ]
+    for s in specs {
+        if !is_real_dir(s.2) { continue }
+        let up = process_running(s.1)
+        let m = size_and_mtime(s.2)
+        items.push(CleanItem {
+            id: "db:${s.2}",
+            path: s.2.clone(),
+            name: "${s.0} (${basename(s.2)})",
+            category: CleanCategory.LocalDatabases,
+            is_dev: true,
+            size_bytes: m.bytes,
+            detail: "${s.0} data · ${if up { "running" } else { "stopped" }} · ${format_age(m.latest_mtime_s, now_s)}",
+            warning: "Contains local database tables and data.",
+            mtime_s: m.latest_mtime_s,
+            review: true,
+            blocked: if up { "Stop ${s.0} before removing its data folder" } else { "" },
+            target: ActionTarget.File,
+        })
+    }
+    let _ = home
+    CleanReport { items: items, notes: [], denied_count: 0 }
+}
+
+priv fn scan_children_dirs(dirs: Vec<str>, cat: CleanCategory, is_dev: bool, kind_label: str, now_s: i64) -> CleanReport needs { std.sys.Fs } {
+    let items: Vec<CleanItem> = []
+    let denied: u64 = 0
+    for d in dirs {
+        if !is_real_dir(d) { continue }
+        let entries = try { std.sys.Fs.list(d)? } catch {
+            std.sys.IoError { .. } => {
+                denied = denied + 1
+                continue
+            }
+        }
+        for e in entries {
+            if e.kind is std.sys.FileKind.Symlink { continue }
+            if cat is CleanCategory.UserCaches {
+                if e.name == "com.apple.dt.Xcode" || e.name == "org.swift.swiftpm" || e.name == "com.apple.dt.XCTest"
+                    || e.name == "Homebrew" || e.name == "ms-playwright" || e.name == "pip"
+                    || e.name == "go-build" || e.name == "CocoaPods" || e.name == "pnpm"
+                    || e.name == "Yarn" || e.name == "typescript" || e.name == "uv" {
+                    continue
+                }
+            }
+            let child = std.path.join(d, e.name)
+            let m = size_and_mtime(child)
+            if m.denied { denied = denied + 1 }
+            if m.bytes == 0 { continue }
+            items.push(CleanItem {
+                id: "${category_title(cat)}:${child}",
+                path: child.clone(),
+                name: e.name.clone(),
+                category: cat,
+                is_dev: is_dev,
+                size_bytes: m.bytes,
+                detail: "${kind_label} · ${format_age(m.latest_mtime_s, now_s)}",
+                warning: "",
+                mtime_s: m.latest_mtime_s,
+                review: false,
+                blocked: "",
+                target: ActionTarget.File,
+            })
+        }
+    }
+    CleanReport { items: items, notes: [], denied_count: denied }
+}
+
+priv fn scan_trash(home: str, now_s: i64) -> CleanReport needs { std.sys.Fs } {
+    let trash = "${home}/.Trash"
+    let items: Vec<CleanItem> = []
+    let denied: u64 = 0
+    if !is_real_dir(trash) {
+        return CleanReport { items: items, notes: [], denied_count: 0 }
+    }
+    let entries = try { std.sys.Fs.list(trash)? } catch {
+        std.sys.IoError { .. } => return CleanReport { items: items, notes: ["Grant Full Disk Access to inspect Trash."], denied_count: 1 }
+    }
+    for e in entries {
+        let child = std.path.join(trash, e.name)
+        let m = size_and_mtime(child)
+        if m.denied { denied = denied + 1 }
+        if m.bytes == 0 { continue }
+        items.push(CleanItem {
+            id: "trash:${child}",
+            path: child.clone(),
+            name: e.name.clone(),
+            category: CleanCategory.Trash,
+            is_dev: false,
+            size_bytes: m.bytes,
+            detail: "In Trash · ${format_age(m.latest_mtime_s, now_s)}",
+            warning: "Already in Trash — removing here deletes permanently.",
+            mtime_s: m.latest_mtime_s,
+            review: true,
+            blocked: "",
+            target: ActionTarget.TrashPermanent,
+        })
+    }
+    CleanReport { items: items, notes: [], denied_count: denied }
+}
+
+priv fn scan_screenshots(home: str, now_s: i64) -> CleanReport needs { std.sys.Fs } {
+    let desktop = "${home}/Desktop"
+    let items: Vec<CleanItem> = []
+    if !is_real_dir(desktop) { return CleanReport { items: items, notes: [], denied_count: 0 } }
+    let entries = try { std.sys.Fs.list(desktop)? } catch { std.sys.IoError { .. } => return CleanReport { items: items, notes: [], denied_count: 1 } }
+    for e in entries {
+        if !(e.kind is std.sys.FileKind.File) { continue }
+        let is_shot = e.name.starts_with("Screenshot") || e.name.starts_with("Screen Shot") || e.name.starts_with("Screen Recording") || e.name.starts_with("CleanShot")
+        if !is_shot { continue }
+        let p = std.path.join(desktop, e.name)
+        let st = try { std.sys.Fs.stat(p)? } catch { std.sys.IoError { .. } => continue }
+        let mt = st.modified.ns / 1000000000
+        items.push(CleanItem {
+            id: "shot:${p}",
+            path: p,
+            name: e.name.clone(),
+            category: CleanCategory.Screenshots,
+            is_dev: false,
+            size_bytes: st.len,
+            detail: "Desktop screenshot · ${format_age(mt, now_s)}",
+            warning: "",
+            mtime_s: mt,
+            review: true,
+            blocked: "",
+            target: ActionTarget.File,
+        })
+    }
+    CleanReport { items: items, notes: [], denied_count: 0 }
+}
+
+priv fn scan_old_downloads(home: str, now_s: i64, days: i64) -> CleanReport needs { std.sys.Fs } {
+    let dl = "${home}/Downloads"
+    let cutoff = now_s - (days * 86400)
+    let items: Vec<CleanItem> = []
+    if !is_real_dir(dl) { return CleanReport { items: items, notes: [], denied_count: 0 } }
+    let entries = try { std.sys.Fs.list(dl)? } catch { std.sys.IoError { .. } => return CleanReport { items: items, notes: [], denied_count: 1 } }
+    for e in entries {
+        if e.name.starts_with(".") || (e.kind is std.sys.FileKind.Symlink) { continue }
+        let p = std.path.join(dl, e.name)
+        let m = size_and_mtime(p, 5000u64)
+        if m.bytes == 0 || m.latest_mtime_s >= cutoff { continue }
+        items.push(CleanItem {
+            id: "dl:${p}",
+            path: p,
+            name: e.name.clone(),
+            category: CleanCategory.OldDownloads,
+            is_dev: false,
+            size_bytes: m.bytes,
+            detail: "Download · ${format_age(m.latest_mtime_s, now_s)}",
+            warning: "",
+            mtime_s: m.latest_mtime_s,
+            review: true,
+            blocked: "",
+            target: ActionTarget.File,
+        })
+    }
+    CleanReport { items: items, notes: [], denied_count: 0 }
+}
+
+priv fn scan_large_files(home: str, now_s: i64, min_bytes: u64) -> CleanReport needs { std.sys.Fs } {
+    let items: Vec<CleanItem> = []
+    let roots = ["${home}/Desktop", "${home}/Downloads", "${home}/Documents", "${home}/Movies"]
+    for root in roots {
+        if !is_real_dir(root) { continue }
+        let stack: Vec<(str, u64)> = [(root.clone(), 0u64)]
+        while !stack.is_empty() {
+            let cur = try { stack.pop()? } catch { std.NotFound { .. } => break }
+            if cur.1 > 4 { continue }
+            let entries = try { std.sys.Fs.list(cur.0)? } catch { std.sys.IoError { .. } => continue }
+            for e in entries {
+                if e.name.starts_with(".") || (e.kind is std.sys.FileKind.Symlink) { continue }
+                let p = std.path.join(cur.0, e.name)
+                if e.kind is std.sys.FileKind.Dir {
+                    if !e.name.ends_with(".app") && !e.name.ends_with(".photoslibrary") {
+                        stack.push((move p, cur.1 + 1))
+                    }
+                } else if e.kind is std.sys.FileKind.File {
+                    let st = try { std.sys.Fs.stat(p)? } catch { std.sys.IoError { .. } => continue }
+                    if st.len >= min_bytes {
+                        let mt = st.modified.ns / 1000000000
+                        items.push(CleanItem {
+                            id: "large:${p}",
+                            path: p,
+                            name: e.name.clone(),
+                            category: CleanCategory.LargeFiles,
+                            is_dev: false,
+                            size_bytes: st.len,
+                            detail: "Large file in ${tilde_path(cur.0, home)} · ${format_age(mt, now_s)}",
+                            warning: "",
+                            mtime_s: mt,
+                            review: true,
+                            blocked: "",
+                            target: ActionTarget.File,
+                        })
+                    }
+                }
+            }
+        }
+    }
+    CleanReport { items: items, notes: [], denied_count: 0 }
+}
+
+// MARK: - Execution (with pre-removal safety revalidation & SQLite logging)
+
+pub fn execute_clean(
+    items: Vec<CleanItem>,
+    selected: Set<str>,
+    db_path: str,
+    home: str,
+    user: str,
+) -> CleanOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let removed: Vec<str> = []
+    let failures: Vec<str> = []
+    let freed: u64 = 0
+
+    for it in items {
+        if !selected.contains(it.id) || !it.blocked.is_empty() { continue }
+        let err = execute_single_target(it, home)
+        if err.is_empty() {
+            removed.push(it.id.clone())
+            freed = freed + it.size_bytes
+        } else {
+            let msg = "${it.name}: ${err}"
+            failures.push(msg.clone())
+            log_event(db_path, "ERROR", "Clean", msg, it.path, home, user)
+        }
+    }
+
+    let detail = "Removed ${removed.len()} item(s) (${format_bytes(freed)}), ${failures.len()} failed"
+    record_block_event(db_path, "clean", "${removed.len()} item(s)", "clean", detail, failures.is_empty(), home, user)
+    CleanOutcome { removed_ids: removed, freed_bytes: freed, failures: failures }
+}
+
+priv fn execute_single_target(item: CleanItem, home: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match item.target {
+        ActionTarget.File => move_to_trash(item.path, home),
+        ActionTarget.TrashPermanent => move_to_trash(item.path, home),
+        ActionTarget.VmDiskInspectionOnly { runtime } => "refused: ${runtime} VM disk is inspection-only",
+        ActionTarget.GitWorktree { repo_root, worktree_path, state, .. } => {
+            // Revalidate live lock, backlink to repo_root, and clean/dirty status right before moving!
+            let live_list = inspect_repo_worktrees(repo_root, now_seconds())
+            let matched = false
+            for lw in live_list {
+                if lw.path == worktree_path {
+                    matched = true
+                    match lw.target {
+                        ActionTarget.GitWorktree { state: live_state, .. } => {
+                            if live_state is WorktreeState.Locked { return "refused: worktree is currently locked" }
+                            if live_state is WorktreeState.Unknown { return "refused: live git status failed" }
+                            if (state is WorktreeState.Clean) && (live_state is WorktreeState.Dirty) {
+                                return "refused: worktree gained uncommitted changes since scan — rescan to review"
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !matched {
+                return "refused: worktree is no longer registered to ${basename(repo_root)}"
+            }
+            move_to_trash(worktree_path, home)
+        }
+        ActionTarget.SimulatorDevice { udid, .. } => {
+            // Revalidate structurally that the exact simulator exists and is explicitly Shutdown!
+            let check = run_cmd("/usr/bin/xcrun", ["simctl", "list", "devices", "-j"], 8000u64)
+            if !check.ok { return "refused: could not verify simulator state before deletion" }
+            if !is_simulator_explicitly_shutdown(check.stdout, udid) {
+                return "refused: simulator is booted or state could not be confirmed as Shutdown"
+            }
+            let del = run_cmd("/usr/bin/xcrun", ["simctl", "delete", udid.clone()], 30000u64)
+            if del.ok { "" } else { "simctl delete failed: ${del.stderr.trim()}" }
+        }
+        ActionTarget.SimulatorRuntime { id } => {
+            let del = run_cmd("/usr/bin/xcrun", ["simctl", "runtime", "delete", id.clone()], 60000u64)
+            if del.ok { "" } else { "simctl runtime delete failed: ${del.stderr.trim()}" }
+        }
+        ActionTarget.DockerStoppedContainer { id, context } => {
+            if !verify_docker_context(context) { return "refused: Docker context changed or is remote" }
+            let r = run_cmd("docker", ["--context", context.clone(), "rm", id.clone()], 20000u64)
+            if r.ok { "" } else { "docker rm failed: ${r.stderr.trim()}" }
+        }
+        ActionTarget.DockerRunningContainer { id, context, .. } => {
+            // Non-escalating graceful shutdown: send SIGTERM, poll inspect until stopped, ABORT if still running!
+            if !verify_docker_context(context) { return "refused: Docker context changed or is remote" }
+            let sig = run_cmd("docker", ["--context", context.clone(), "kill", "--signal=SIGTERM", id.clone()], 10000u64)
+            if !sig.ok {
+                return "aborted: could not signal graceful stop (${sig.stderr.trim()})"
+            }
+            let stopped = false
+            let tries: u64 = 0
+            while tries < 20 {
+                let insp = run_cmd("docker", ["--context", context.clone(), "inspect", "--format", "{{.State.Running}}", id.clone()], 5000u64)
+                if insp.ok && insp.stdout.trim() == "false" {
+                    stopped = true
+                    break
+                }
+                std.sys.Clock.sleep(std.time.Duration { ns: 500000000i64 })
+                tries = tries + 1
+            }
+            if !stopped {
+                return "aborted: container did not exit gracefully within 10s (not force-killed)"
+            }
+            let rm = run_cmd("docker", ["--context", context.clone(), "rm", id.clone()], 20000u64)
+            if rm.ok { "" } else { "container stopped gracefully, but docker rm failed: ${rm.stderr.trim()}" }
+        }
+        ActionTarget.DockerImage { id, context } => {
+            if !verify_docker_context(context) { return "refused: Docker context changed or is remote" }
+            let r = run_cmd("docker", ["--context", context.clone(), "rmi", id.clone()], 20000u64)
+            if r.ok { "" } else { "docker rmi failed: ${r.stderr.trim()}" }
+        }
+        ActionTarget.DockerVolume { name, context } => {
+            if !verify_docker_context(context) { return "refused: Docker context changed or is remote" }
+            let r = run_cmd("docker", ["--context", context.clone(), "volume", "rm", name.clone()], 20000u64)
+            if r.ok { "" } else { "docker volume rm failed: ${r.stderr.trim()}" }
+        }
+        ActionTarget.DockerBuildCache { context } => {
+            if !verify_docker_context(context) { return "refused: Docker context changed or is remote" }
+            let r = run_cmd("docker", ["--context", context.clone(), "builder", "prune", "-f"], 90000u64)
+            if r.ok { "" } else { "docker builder prune failed: ${r.stderr.trim()}" }
+        }
+    }
+}
+
+priv fn verify_docker_context(expected: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let cur = run_cmd("docker", ["context", "show"], 5000u64)
+    if !cur.ok { return false }
+    if cur.stdout.trim() != expected { return false }
+    is_local_docker_context(expected)
+}
+
+/// Verifies structurally that `udid` exists and has `state == "Shutdown"`, ignoring `{}` inside strings.
+pub fn is_simulator_explicitly_shutdown(json_text: str, udid: str) -> bool {
+    if !json_text.contains("\"devices\"") { return false }
+    let objects = split_json_objects(json_text)
+    for obj in objects {
+        if extract_json_str(obj, "udid") == udid {
+            return extract_json_str(obj, "state") == "Shutdown"
+        }
+    }
+    false
+}
+
+/// Splits nested JSON `{ ... }` objects respecting string literals and backslash escapes.
+pub fn split_json_objects(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let starts: Vec<u64> = []
+    let n = text.len()
+    let i: u64 = 0
+    let in_str = false
+    let esc = false
+    while i < n {
+        let b = text.byte(i)
+        if in_str {
+            if esc {
+                esc = false
+            } else if b == 92u8 {
+                esc = true
+            } else if b == 34u8 {
+                in_str = false
+            }
+        } else {
+            if b == 34u8 {
+                in_str = true
+            } else if b == 123u8 {
+                starts.push(i)
+            } else if b == 125u8 {
+                let start = try { starts.pop()? } catch { std.NotFound { .. } => { i = i + 1; continue } }
+                let s: view str = text[start..(i + 1)]
+                out.push(s.to_owned())
+            }
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Escape-aware JSON string extractor (handles `\"` inside values cleanly).
+pub fn extract_json_str(block: str, key: str) -> str {
+    let pat = "\"${key}\""
+    let pos = try { block.find(pat)? } catch { std.NotFound { .. } => return "" }
+    let after_key = pos + pat.len()
+    let colon = try { block.find_from(":", after_key)? } catch { std.NotFound { .. } => return "" }
+    let q1 = try { block.find_from("\"", colon + 1)? } catch { std.NotFound { .. } => return "" }
+    let out = std.bytes.Bytes.new()
+    let i = q1 + 1
+    let n = block.len()
+    let esc = false
+    while i < n {
+        let b = block.byte(i)
+        if esc {
+            out.push_byte(b)
+            esc = false
+        } else if b == 92u8 {
+            esc = true
+        } else if b == 34u8 {
+            break
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    out.to_str() ?? ""
+}

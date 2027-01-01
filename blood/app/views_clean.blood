@@ -1,0 +1,888 @@
+namespace app
+
+// MARK: - 1-to-1 Original BigMac Overview, Smart Clean, Duplicates & Applications Panes
+
+priv fn draw_pane_header(mut v: ui.View<Msg>, key: str, title: str, subtitle: str, actions: |mut ui.View<Msg>| -> ()) {
+    let h1 = v.style(style_text(20.0, C_TEXT, ui.FACE_SEMIBOLD))
+    let sub = v.style(style_text(12.0, C_SECONDARY))
+    v.row(key, ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center }) { mut v =>
+        v.col("${key}_t", ui.Box { w: ui.Sizing.Fill, gap: 2.0 }) { mut v =>
+            v.text("${key}_h1", title, h1)
+            v.text("${key}_sub", subtitle, sub)
+        }
+        v.row("${key}_a", ui.Box { w: ui.Sizing.Hug, gap: 8.0, align: ui.Align.Center }) { mut v =>
+            actions(mut v)
+        }
+    }
+}
+
+priv fn draw_search_field(mut v: ui.View<Msg>, key: str, prompt: str, value: str, send: |move str| -> Msg) {
+    let fs = v.style(ui.Style {
+        bg: Option.Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.045)),
+        color: Option.Some(C_TEXT),
+        radius: 6.0,
+        pad: pad_xy(9.0, 5.0),
+        border: Option.Some(C_BORDER),
+        border_w: 1.0,
+        font: ui.Font { size_pt: 12.5, face: ui.FACE_REGULAR, explicit_face: true },
+    })
+    v.field(key, prompt, value, ui.FieldSpec { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 28.0 }, style: fs }, send)
+}
+
+// MARK: - Overview Pane (1-to-1 `OverviewView.swift` + `SystemCards.swift`)
+
+pub fn draw_overview(s: AppState, mut v: ui.View<Msg>) {
+    let card = v.style(style_card())
+    let prim = v.style(style_btn_primary())
+    let ghost = v.style(style_btn_ghost())
+    let ct = v.style(style_text(14.0, C_TEXT, ui.FACE_SEMIBOLD))
+    let sub = v.style(style_text(12.0, C_SECONDARY))
+    let title_st = v.style(style_text(13.5, C_TEXT, ui.FACE_SEMIBOLD))
+
+    let hw_sub = "${s.sys.chip} · ${s.sys.cores} cores · ${s.sys.memory_gb} · up ${s.metrics.uptime}"
+    let any_busy = s.clean_scanning || s.apps_scanning || s.dup_scanning || s.ext_scanning || s.audit_scanning
+    draw_pane_header(mut v, "ov_hdr", s.sys.hostname, hw_sub) { mut v =>
+        v.button_styled("ov_scan_all", if any_busy { "Scanning…" } else { "Scan All" }, prim, Msg.ScanAll)
+    }
+
+    // Full Disk Access callout (only when not granted and not dismissed)
+    if !s.has_fda && !s.dismissed_fda {
+        let call = v.style(style_callout(C_BORDER))
+        let body = v.style(style_text(12.5, C_TEXT))
+        v.row("ov_fda", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: call }) { mut v =>
+            v.icon("ov_fda_ic", "lock.shield", ui.Size { w: 15.0, h: 15.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_ORANGE } })
+            v.text("ov_fda_tx", "Grant Full Disk Access so BigMac can inspect protected folders.", body)
+            v.spacer("ov_fda_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+            v.button_styled("ov_fda_go", "Open Settings", ghost, Msg.OpenFDASettings)
+            draw_icon_btn(mut v, "ov_fda_x", "xmark", C_SECONDARY, Msg.DismissFDA)
+        }
+    }
+
+    // Protection Summary Card (exact 1-to-1 with `OverviewView.protectionSummary`)
+    let live_high: u64 = 0
+    let live_med: u64 = 0
+    for f in s.audit_findings {
+        if !s.audit_dismissed.contains(f.id) {
+            if f.severity is core.RiskLevel.High { live_high = live_high + 1 }
+            else if f.severity is core.RiskLevel.Medium { live_med = live_med + 1 }
+        }
+    }
+    let fw_on = s.posture.firewall_enabled is Option.Some(true)
+    let st_on = s.posture.stealth_enabled is Option.Some(true)
+    let fw_unknown = (s.posture.firewall_enabled is Option.None) || (s.posture.stealth_enabled is Option.None)
+
+    let headline = if live_high > 0 {
+        "${live_high} high-risk audit finding(s) need review"
+    } else if live_med > 0 {
+        "${live_med} audit finding(s) to check"
+    } else if fw_unknown {
+        "Checking firewall posture"
+    } else if fw_on && st_on {
+        "Firewall and Stealth Mode enabled"
+    } else {
+        "Firewall or Stealth Mode is off"
+    }
+    let h_sym = if live_high > 0 {
+        "exclamationmark.shield.fill"
+    } else if live_med > 0 {
+        "shield.lefthalf.filled"
+    } else if fw_unknown {
+        "shield"
+    } else if fw_on && st_on {
+        "checkmark.shield.fill"
+    } else {
+        "shield.lefthalf.filled"
+    }
+    let h_tint = if live_high > 0 {
+        C_RED
+    } else if live_med > 0 {
+        C_ORANGE
+    } else if fw_unknown {
+        C_SECONDARY
+    } else if fw_on && st_on {
+        C_GREEN
+    } else {
+        C_ORANGE
+    }
+    let fw_lbl = match s.posture.firewall_enabled { Option.Some(true) => "On", Option.Some(false) => "Off", Option.None => "Unknown" }
+    let st_lbl = match s.posture.stealth_enabled { Option.Some(true) => "On", Option.Some(false) => "Off", Option.None => "Unknown" }
+    let hosts_lbl = if s.posture.hosts_installed { "${s.posture.hosts_entries} hosts blocked" } else { "Off" }
+
+    v.row("ov_prot", ui.Box { w: ui.Sizing.Fill, gap: 12.0, align: ui.Align.Center, style: card }) { mut v =>
+        if !s.burger_img.is_none() {
+            let b_st = v.style(ui.Style { radius: 9.0 })
+            v.image_styled("ov_logo", ui.Size { w: 42.0, h: 42.0 }, s.burger_img, b_st)
+        } else {
+            v.icon("ov_logo_fb", "shield.lefthalf.filled", ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: h_tint } })
+        }
+        v.col("ov_ptxt", ui.Box { w: ui.Sizing.Fill, gap: 2.0 }) { mut v =>
+            v.row("ov_ph", ui.Box { w: ui.Sizing.Hug, gap: 6.0, align: ui.Align.Center }) { mut v =>
+                v.icon("ov_ps", h_sym, ui.Size { w: 13.5, h: 13.5 }, ui.IconSpec { kind: ui.IconKind.Symbol, weight: 2u8, tint: ui.IconTint.Color { color: h_tint } })
+                v.text("ov_pt", headline, title_st)
+            }
+            v.text("ov_pd", "Firewall: ${fw_lbl} · Stealth: ${st_lbl} · pf blocks: ${s.posture.blocked_ips.len()} · /etc/hosts: ${hosts_lbl}", sub)
+        }
+        if live_high > 0 || live_med > 0 {
+            v.button_styled("ov_rev_aud", "Review Security", ghost, Msg.SelectPane { pane: Pane.Audit })
+        } else if !fw_on || !st_on {
+            v.button_styled("ov_fw_go", "Firewall Settings", ghost, Msg.SelectPane { pane: Pane.Network })
+        }
+    }
+
+    // Two-column responsive layout (Left: SummaryCard, MemoryCard, DiskCard | Right: Unified Tools Card)
+    let cleanable = total_clean_bytes(s) + total_dup_wasted(s)
+    v.row("ov_cols", ui.Box { w: ui.Sizing.Fill, gap: 12.0, align: ui.Align.Start }) { mut v =>
+        // Left Column: Live System Cards
+        v.col("ov_left", ui.Box { w: ui.Sizing.Fill, gap: 12.0 }) { mut v =>
+            // SummaryCard: CPU / RAM / SSD + CPUBars + User/System legend
+            v.col("sc_card", ui.Box { w: ui.Sizing.Fill, gap: 12.0, style: card }) { mut v =>
+                v.row("sc_stats", ui.Box { w: ui.Sizing.Fill, gap: 26.0 }) { mut v =>
+                    draw_big_stat(mut v, "st_cpu", "CPU", core.format_pct(s.metrics.cpu_total), C_TEXT, Option.Some(P_CPU))
+                    draw_big_stat(mut v, "st_ram", "RAM", core.format_pct(s.metrics.ram_pressure), C_TEXT, Option.Some(P_RAM))
+                    draw_big_stat(mut v, "st_ssd", "SSD", core.format_pct(s.metrics.disk_pct), C_TEXT, Option.Some(P_SSD))
+                }
+                draw_cpu_bars(mut v, "sc_bars", s.cpu_history, 420.0, 38.0)
+                v.row("sc_leg", ui.Box { w: ui.Sizing.Fill, gap: 16.0 }) { mut v =>
+                    draw_legend(mut v, "lg_u", P_USER, "User", core.format_pct(s.metrics.cpu_user), false)
+                    draw_legend(mut v, "lg_s", P_SYSTEM, "System", core.format_pct(s.metrics.cpu_sys), false)
+                }
+            }
+
+            // MemoryCard: StackedBar + 5-item stacked legend
+            v.col("mem_card", ui.Box { w: ui.Sizing.Fill, gap: 12.0, style: card }) { mut v =>
+                v.row("mem_h", ui.Box { w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                    v.text("mem_t", "Memory", ct)
+                    v.spacer("mem_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                    v.text("mem_tot", core.format_memory_bytes(s.metrics.ram_total), sub)
+                }
+                let mem_parts: Vec<(f32, ui.Color)> = [
+                    (s.metrics.ram_wired.to_f32(), P_SYSTEM),
+                    (s.metrics.ram_app.to_f32(), P_RAM),
+                    (s.metrics.ram_compressed.to_f32(), P_CPU),
+                    (s.metrics.ram_cached.to_f32(), P_USER),
+                    (s.metrics.ram_free.to_f32(), P_FREE),
+                ]
+                draw_stacked_bar(mut v, "mem_bar", mem_parts, s.metrics.ram_total.to_f32(), 420.0, 12.0)
+                v.row("mem_lg1", ui.Box { w: ui.Sizing.Fill, gap: 10.0 }) { mut v =>
+                    draw_legend(mut v, "ml_w", P_SYSTEM, "Wired", core.format_memory_bytes(s.metrics.ram_wired), true)
+                    draw_legend(mut v, "ml_a", P_RAM, "App", core.format_memory_bytes(s.metrics.ram_app), true)
+                    draw_legend(mut v, "ml_c", P_CPU, "Compressed", core.format_memory_bytes(s.metrics.ram_compressed), true)
+                }
+                v.row("mem_lg2", ui.Box { w: ui.Sizing.Fill, gap: 10.0 }) { mut v =>
+                    draw_legend(mut v, "ml_ca", P_USER, "Cached", core.format_memory_bytes(s.metrics.ram_cached), true)
+                    draw_legend(mut v, "ml_f", P_FREE, "Free", core.format_memory_bytes(s.metrics.ram_free), true)
+                    v.spacer("ml_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                }
+            }
+
+            // DiskCard: Macintosh HD + StackedBar + Used/Reclaimable legend
+            v.col("disk_card", ui.Box { w: ui.Sizing.Fill, gap: 12.0, style: card }) { mut v =>
+                v.row("dk_h", ui.Box { w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                    v.text("dk_t", "Macintosh HD", ct)
+                    v.spacer("dk_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                    v.text("dk_tr", "${core.format_bytes(s.metrics.disk_avail)} free of ${core.format_bytes(s.metrics.disk_total)}", sub)
+                }
+                let used_after = if s.metrics.disk_used > cleanable { s.metrics.disk_used - cleanable } else { 0u64 }
+                let recl_cap = if cleanable > s.metrics.disk_used { s.metrics.disk_used } else { cleanable }
+                let dk_parts: Vec<(f32, ui.Color)> = [
+                    (used_after.to_f32(), P_SSD),
+                    (recl_cap.to_f32(), P_FREE),
+                ]
+                draw_stacked_bar(mut v, "dk_bar", dk_parts, s.metrics.disk_total.to_f32(), 420.0, 12.0)
+                v.row("dk_lg", ui.Box { w: ui.Sizing.Fill, gap: 16.0 }) { mut v =>
+                    draw_legend(mut v, "dl_u", P_SSD, "Used", core.format_bytes(s.metrics.disk_used), false)
+                    draw_legend(mut v, "dl_r", P_FREE, "Reclaimable", if recl_cap > 0 { core.format_bytes(recl_cap) } else { "Scan to measure" }, false)
+                }
+            }
+        }
+
+        // Right Column: Unified Tools Card (exact 1-to-1 with `OverviewView.toolsCard`)
+        v.col("ov_tools", ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: card }) { mut v =>
+            v.text("tl_h", "Tools", ct)
+            let aud_hl = if !s.audit_scanned { "Not run" } else if live_high > 0 { "${live_high} high" } else if live_med > 0 { "${live_med} to check" } else { "No flagged findings" }
+            let aud_col = if !s.audit_scanned { C_SECONDARY } else if live_high > 0 { C_RED } else if live_med > 0 { C_ORANGE } else { C_GREEN }
+            let aud_det = if !s.audit_scanned { "Persistence, processes, credentials, extensions" } else { "${s.audit_findings.len()} checked" }
+            draw_tool_row(mut v, "tr_aud", Pane.Audit, "shield.lefthalf.filled", "Security", aud_hl, aud_col, aud_det, "Run audit", Option.Some(Msg.ScanAudit))
+
+            let ad_hl = if s.posture.hosts_installed { "On" } else { "Off" }
+            let ad_col = if s.posture.hosts_installed { C_GREEN } else { C_SECONDARY }
+            let ad_det = if s.posture.hosts_installed { "${s.posture.hosts_entries} hosts blocked system-wide" } else { "Safari blocking & system-wide /etc/hosts" }
+            draw_tool_row(mut v, "tr_ad", Pane.AdBlock, "hand.raised", "Ad & Pop-up Blocking", ad_hl, ad_col, ad_det, "", Option.None)
+
+            let ext_high = count_ext_high(s)
+            let ext_chg = count_ext_changed(s)
+            let ext_hl = if !s.ext_scanned { "Not scanned" } else if ext_high > 0 { "${ext_high} high" } else if ext_chg > 0 { "${ext_chg} changed" } else { "${s.extensions.len()} checked" }
+            let ext_col = if !s.ext_scanned { C_SECONDARY } else if ext_high > 0 { C_RED } else if ext_chg > 0 { C_BLUE } else { C_GREEN }
+            let ext_det = if !s.ext_scanned { "Analyze Chrome, Safari & Firefox extensions against common issues" } else { "${s.extensions.len()} extension(s)" }
+            draw_tool_row(mut v, "tr_ext", Pane.Extensions, "puzzlepiece.extension", "Extensions", ext_hl, ext_col, ext_det, "Scan", Option.Some(Msg.ScanExtensions))
+
+            let cl_tot = total_clean_bytes(s)
+            let cl_hl = if !s.clean_scanned { "Not scanned" } else { core.format_bytes(cl_tot) }
+            let cl_col = if !s.clean_scanned { C_SECONDARY } else { C_TEXT }
+            let cl_det = if !s.clean_scanned { "Caches, logs, Xcode, Docker, worktrees, Trash" } else { "${s.clean_items.len()} items scanned" }
+            draw_tool_row(mut v, "tr_cl", Pane.Clean, "sparkles", "Clean", cl_hl, cl_col, cl_det, "Scan", Option.Some(Msg.ScanClean { dev_only: false }))
+
+            let dup_w = total_dup_wasted(s)
+            let dup_hl = if !s.dup_scanned { "Not scanned" } else if s.dup_groups.is_empty() { "No duplicates found" } else { core.format_bytes(dup_w) }
+            let dup_col = if s.dup_groups.is_empty() { C_SECONDARY } else { C_TEXT }
+            let dup_det = if s.dup_groups.is_empty() { "Identical files verified by streaming content hash" } else { "${s.dup_groups.len()} group(s)" }
+            draw_tool_row(mut v, "tr_dup", Pane.Duplicates, "square.on.square", "Duplicates", dup_hl, dup_col, dup_det, "Scan", Option.Some(Msg.ScanDuplicates))
+
+            let unused_n = count_unused_apps(s)
+            let app_hl = if !s.apps_scanned { "Not scanned" } else { "${unused_n} unused" }
+            let app_col = if !s.apps_scanned { C_SECONDARY } else if unused_n > 0 { C_ORANGE } else { C_TEXT }
+            let app_det = if !s.apps_scanned { "Last-used dates, root apps & support files" } else { "${s.apps.len()} installed apps" }
+            draw_tool_row(mut v, "tr_app", Pane.Apps, "square.grid.2x2", "Apps", app_hl, app_col, app_det, "Scan", Option.Some(Msg.ScanApps))
+
+            let flag_net = count_flagged_sockets(s)
+            let net_hl = if !s.net_scanned { "No reading" } else { "${s.sockets.len()} sockets" }
+            let net_col = if !s.net_scanned { C_SECONDARY } else if flag_net > 0 { C_ORANGE } else { C_TEXT }
+            let net_det = if !s.net_scanned { "Outbound and listening connections by process" } else { "${flag_net} flagged" }
+            draw_tool_row(mut v, "tr_net", Pane.Network, "point.3.connected.trianglepath.dotted", "Network", net_hl, net_col, net_det, "Snapshot", Option.Some(Msg.ScanNetwork))
+        }
+    }
+}
+
+priv fn draw_tool_row(
+    mut v: ui.View<Msg>,
+    key: str,
+    pane: Pane,
+    symbol: str,
+    title: str,
+    headline: str,
+    hl_color: ui.Color,
+    detail: str,
+    action_lbl: str,
+    move action_msg: Option<Msg>,
+) {
+    let row_st = v.style(style_row(false))
+    let t_st = v.style(style_text(13.5, C_TEXT, ui.FACE_MEDIUM))
+    let hl_st = v.style(style_text(12.5, hl_color, ui.FACE_SEMIBOLD))
+    let det_st = v.style(style_text(12.0, C_SECONDARY))
+    let ghost = v.style(style_btn_ghost())
+
+    v.row(key, ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: row_st }) { mut v =>
+        v.on_click(Msg.SelectPane { pane: pane })
+        v.describe(0u8, title)
+        v.icon("${key}_ic", symbol, ui.Size { w: 15.0, h: 15.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_SECONDARY } })
+        v.col("${key}_col", ui.Box { w: ui.Sizing.Fill, gap: 2.0 }) { mut v =>
+            v.row("${key}_top", ui.Box { w: ui.Sizing.Fill, gap: 8.0, align: ui.Align.Center }) { mut v =>
+                v.text("${key}_t", title, t_st)
+                v.text("${key}_hl", headline, hl_st)
+            }
+            v.text("${key}_d", detail, det_st)
+        }
+        if move action_msg is Option.Some(m) {
+            v.button_styled("${key}_act", action_lbl, ghost, move m)
+        }
+        draw_icon_btn(mut v, "${key}_chev", "chevron.right", C_TERTIARY, Msg.SelectPane { pane: pane })
+    }
+}
+
+// MARK: - Smart Clean Pane (1-to-1 `CleanView.swift`)
+
+pub fn draw_clean(s: AppState, mut v: ui.View<Msg>) {
+    let card = v.style(style_card())
+    let prim = v.style(style_btn_primary())
+    let ghost = v.style(style_btn_ghost())
+    let danger = v.style(style_btn_danger())
+    let sub = v.style(style_text(12.0, C_SECONDARY))
+
+    let sel_rev_c: u64 = 0
+    let sel_rev_b: u64 = 0
+    let sel_perm_c: u64 = 0
+    let sel_perm_b: u64 = 0
+    let dev_bytes: u64 = 0
+    let rec_bytes: u64 = 0
+    let tot_bytes: u64 = 0
+    for it in s.clean_items {
+        tot_bytes = tot_bytes + it.size_bytes
+        if core.category_is_dev(it.category) { dev_bytes = dev_bytes + it.size_bytes }
+        if core.item_is_safe_auto(it) { rec_bytes = rec_bytes + it.size_bytes }
+        if s.clean_selected.contains(it.id) && it.blocked.is_empty() {
+            if core.target_is_permanent(it.target) {
+                sel_perm_c = sel_perm_c + 1
+                sel_perm_b = sel_perm_b + it.size_bytes
+            } else {
+                sel_rev_c = sel_rev_c + 1
+                sel_rev_b = sel_rev_b + it.size_bytes
+            }
+        }
+    }
+    let sel_count = sel_rev_c + sel_perm_c
+    let sel_bytes = sel_rev_b + sel_perm_b
+
+    let action_title = if sel_perm_c > 0 && sel_rev_c == 0 {
+        "Delete ${core.format_bytes(sel_bytes)}…"
+    } else if sel_perm_c > 0 {
+        "Remove ${core.format_bytes(sel_bytes)}…"
+    } else {
+        "Trash ${core.format_bytes(sel_bytes)}…"
+    }
+
+    let status = if s.clean_scanning {
+        "Scanning caches, Xcode, Docker, git worktrees and large files…"
+    } else if !s.clean_scanned {
+        "Click Scan to measure caches, developer junk, Docker, git worktrees, Trash and large files."
+    } else {
+        "${s.clean_items.len()} items · ${core.format_bytes(tot_bytes)} found"
+    }
+
+    draw_pane_header(mut v, "cl_hdr", "Smart Clean", status) { mut v =>
+        if s.clean_scanned && !s.clean_items.is_empty() {
+            v.button_styled("cl_srec", "Recommended", ghost, Msg.SelectSafeAll)
+            v.button_styled("cl_sdev", "Dev Safe", ghost, Msg.SelectDevSafe)
+            if sel_count > 0 {
+                v.button_styled("cl_sclr", "Clear", ghost, Msg.ClearCleanSelection)
+            }
+        }
+        v.button_styled("cl_scan", if s.clean_scanning { "Scanning…" } else { "Scan" }, if sel_count == 0 { prim } else { ghost }, Msg.ScanClean { dev_only: false })
+        if sel_count > 0 {
+            v.button_styled("cl_go", action_title, danger, Msg.RequestCleanConfirm)
+        }
+    }
+
+    // Inline confirmation card (exact reversible vs permanent copy)
+    if s.confirming_clean && sel_count > 0 {
+        let warn_st = v.style(style_callout(C_RED))
+        let wt = v.style(style_text(13.5, C_RED, ui.FACE_SEMIBOLD))
+        let body = v.style(style_text(12.5, C_TEXT))
+        let c_title = if sel_perm_c > 0 && sel_rev_c == 0 {
+            "Delete ${sel_perm_c} item(s) (${core.format_bytes(sel_perm_b)}) permanently?"
+        } else if sel_perm_c > 0 {
+            "Remove ${sel_count} selected items (${core.format_bytes(sel_bytes)})?"
+        } else {
+            "Move ${sel_rev_c} item(s) (${core.format_bytes(sel_rev_b)}) to the Trash?"
+        }
+        let c_msg = if sel_perm_c > 0 && sel_rev_c > 0 {
+            "${sel_rev_c} item(s) (${core.format_bytes(sel_rev_b)}) move reversibly to Trash. ${sel_perm_c} item(s) (${core.format_bytes(sel_perm_b)}) are deleted permanently via Docker / simctl / Trash."
+        } else if sel_perm_c > 0 {
+            "These items are removed permanently and cannot be restored from Trash."
+        } else {
+            "Everything moves to the Trash and can be restored."
+        }
+        v.col("cl_conf", ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: warn_st }) { mut v =>
+            v.text("cl_ct", c_title, wt)
+            v.text("cl_cm", c_msg, body)
+            v.row("cl_cb", ui.Box { w: ui.Sizing.Fill, gap: 8.0 }) { mut v =>
+                v.button_styled("cl_cno", "Cancel", ghost, Msg.CancelCleanConfirm)
+                v.button_styled("cl_cyes", if sel_perm_c > 0 { "Remove Selected Items" } else { "Move to Trash" }, danger, Msg.ConfirmClean)
+            }
+        }
+    }
+
+    if !s.clean_scanned {
+        v.col("cl_empty", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: card }) { mut v =>
+            v.icon("cl_eic", "sparkles", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_SECONDARY } })
+            let et = v.style(style_text(15.0, C_TEXT, ui.FACE_SEMIBOLD))
+            v.text("cl_et", "Nothing scanned yet", et)
+            v.text("cl_es", "Caches, logs, Xcode archives & simulators, Docker, git worktrees, package caches, local databases, Trash, old downloads and large files.", sub)
+            v.row("cl_eb", ui.Box { w: ui.Sizing.Hug, gap: 8.0 }) { mut v =>
+                v.button_styled("cl_escan", "Scan All", prim, Msg.ScanClean { dev_only: false })
+                v.button_styled("cl_edev", "Scan Dev Only", ghost, Msg.ScanClean { dev_only: true })
+            }
+        }
+        return
+    }
+
+    // Compact Summary Card (`BigStat`s + collapsible Breakdown by category StackedBar)
+    v.col("cl_sum", ui.Box { w: ui.Sizing.Fill, gap: 10.0, style: card }) { mut v =>
+        v.row("cl_stats", ui.Box { w: ui.Sizing.Fill, gap: 28.0 }) { mut v =>
+            draw_big_stat(mut v, "cs_f", "Found", core.format_bytes(tot_bytes), C_TEXT, Option.None)
+            draw_big_stat(mut v, "cs_d", "Dev", core.format_bytes(dev_bytes), C_TEXT, Option.Some(category_color(core.CleanCategory.XcodeCaches)))
+            draw_big_stat(mut v, "cs_r", "Recommended", core.format_bytes(rec_bytes), C_TEXT, Option.Some(P_FREE))
+            draw_big_stat(
+                mut v,
+                "cs_s",
+                "Selected",
+                if sel_count == 0 { "–" } else { core.format_bytes(sel_bytes) },
+                if sel_count == 0 { C_SECONDARY } else { C_TEXT },
+                if sel_count == 0 { Option.None } else { Option.Some(C_ACCENT) },
+            )
+            v.spacer("cs_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+            v.button_styled("cs_brk_btn", if s.clean_show_breakdown { "Hide breakdown" } else { "Breakdown by category" }, ghost, Msg.ToggleCleanBreakdown)
+        }
+        if s.clean_show_breakdown && tot_bytes > 0 {
+            let parts: Vec<(f32, ui.Color)> = []
+            let cats = core.all_clean_categories()
+            for cat in cats {
+                let c_sum: u64 = 0
+                for it in s.clean_items {
+                    if it.category == cat { c_sum = c_sum + it.size_bytes }
+                }
+                if c_sum > 0 { parts.push((c_sum.to_f32(), category_color(cat))) }
+            }
+            draw_stacked_bar(mut v, "cs_bar", parts, tot_bytes.to_f32(), 800.0, 9.0)
+        }
+    }
+
+    // Filter Bar: Segmented picker + SearchField + Collapse all
+    let seg_wrap = v.style(ui.Style { bg: Option.Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.035)), radius: 7.0, pad: pad_all(3.0) })
+    v.row("cl_fbar", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center }) { mut v =>
+        v.row("cl_segs", ui.Box { w: ui.Sizing.Hug, gap: 2.0, style: seg_wrap }) { mut v =>
+            draw_clean_seg(mut v, "f_all", "All", CleanFilter.All, s.clean_filter)
+            draw_clean_seg(mut v, "f_dev", "Dev", CleanFilter.Dev, s.clean_filter)
+            draw_clean_seg(mut v, "f_rec", "Recommended", CleanFilter.Safe, s.clean_filter)
+            draw_clean_seg(mut v, "f_rev", "Review", CleanFilter.Review, s.clean_filter)
+            draw_clean_seg(mut v, "f_sel", "Selected", CleanFilter.Selected, s.clean_filter)
+        }
+        draw_search_field(mut v, "cl_q", "Filter items or paths…", s.clean_query, |move q| Msg.SetCleanQuery { q: move q })
+        v.button_styled(
+            "cl_coll_all",
+            if s.clean_collapsed.is_empty() { "Collapse all" } else { "Expand all" },
+            ghost,
+            Msg.ToggleCollapseAllClean,
+        )
+    }
+
+    // Notes from scanners
+    if !s.clean_notes.is_empty() {
+        let note_st = v.style(style_text(11.5, C_TERTIARY))
+        let ni: u64 = 0
+        while ni < s.clean_notes.len() {
+            v.text("cl_note_${ni}", s.clean_notes[ni], note_st)
+            ni = ni + 1
+        }
+    }
+
+    // Per-Category Collapsible Cards (exact 1-to-1 with `CleanView.card`)
+    let cats = core.all_clean_categories()
+    let ci: u64 = 0
+    while ci < cats.len() {
+        let cat = cats[ci]
+        let matching_idx: Vec<u64> = []
+        let cat_bytes: u64 = 0
+        let ii: u64 = 0
+        while ii < s.clean_items.len() {
+            let it = s.clean_items[ii]
+            if it.category == cat && clean_item_matches(s, it) {
+                matching_idx.push(ii)
+                cat_bytes = cat_bytes + it.size_bytes
+            }
+            ii = ii + 1
+        }
+        if !matching_idx.is_empty() {
+            let cat_key = core.category_title(cat)
+            let is_open = !s.clean_collapsed.contains(cat_key)
+            let ct = v.style(style_text(14.0, C_TEXT, ui.FACE_SEMIBOLD))
+            v.col("cat_${ci}", ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: card }) { mut v =>
+                v.row("cat_h_${ci}", ui.Box { w: ui.Sizing.Fill, gap: 8.0, align: ui.Align.Center }) { mut v =>
+                    v.icon("cat_ic_${ci}", core.category_symbol(cat), ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: category_color(cat) } })
+                    v.text("cat_t_${ci}", cat_key, ct)
+                    v.spacer("cat_sp_${ci}", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                    v.text("cat_tr_${ci}", "${matching_idx.len()} items · ${core.format_bytes(cat_bytes)}", sub)
+                    v.button_styled("cat_sa_${ci}", "Select all", ghost, Msg.ToggleCategorySelect { cat: cat })
+                    draw_icon_btn(mut v, "cat_ch_${ci}", if is_open { "chevron.down" } else { "chevron.right" }, C_SECONDARY, Msg.ToggleCleanCollapse { key: cat_key.clone() })
+                }
+                if is_open {
+                    let ri: u64 = 0
+                    while ri < matching_idx.len() && ri < 50 {
+                        let idx = matching_idx[ri]
+                        draw_clean_item_row(s, s.clean_items[idx], idx, mut v)
+                        ri = ri + 1
+                    }
+                }
+            }
+        }
+        ci = ci + 1
+    }
+}
+
+priv fn draw_clean_seg(mut v: ui.View<Msg>, key: str, label: str, f: CleanFilter, cur: CleanFilter) {
+    let st = v.style(style_seg(f == cur))
+    v.button_styled(key, label, st, Msg.SetCleanFilter { f: f })
+}
+
+priv fn clean_item_matches(s: AppState, it: core.CleanItem) -> bool {
+    let q_ok = if s.clean_query.is_empty() {
+        true
+    } else {
+        core.str_contains_ci(it.name, s.clean_query)
+            || core.str_contains_ci(it.path, s.clean_query)
+            || core.str_contains_ci(it.detail, s.clean_query)
+    }
+    if !q_ok { return false }
+    match s.clean_filter {
+        CleanFilter.All => true,
+        CleanFilter.Dev => core.category_is_dev(it.category),
+        CleanFilter.Safe => core.item_is_safe_auto(it),
+        CleanFilter.Review => core.item_needs_review(it),
+        CleanFilter.Selected => s.clean_selected.contains(it.id),
+    }
+}
+
+priv fn draw_clean_item_row(s: AppState, it: core.CleanItem, idx: u64, mut v: ui.View<Msg>) {
+    let checked = s.clean_selected.contains(it.id)
+    let blocked = !it.blocked.is_empty()
+    let row_st = v.style(style_row(checked))
+    let name_st = v.style(style_text(13.0, if blocked { C_TERTIARY } else { C_TEXT }, ui.FACE_MEDIUM))
+    let path_st = v.style(style_text(11.5, C_TERTIARY, ui.FACE_MONO))
+    let det_st = v.style(style_text(11.5, if blocked { C_ORANGE } else { C_SECONDARY }))
+    let warn_st = v.style(style_text(11.5, C_ORANGE))
+    let sz_st = v.style(style_text(12.5, C_SECONDARY, ui.FACE_MONO))
+    let tag_rev = v.style(style_tag_solid(C_BLUE))
+    let tag_dirty = v.style(style_tag_solid(C_ORANGE))
+
+    v.row("cr_${idx}", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: row_st }) { mut v =>
+        if !blocked {
+            v.on_click(Msg.ToggleCleanItem { id: it.id.clone() })
+        }
+        draw_checkbox(mut v, "ck_${idx}", checked, blocked, Msg.ToggleCleanItem { id: it.id.clone() })
+        v.col("ci_${idx}", ui.Box { w: ui.Sizing.Fill, gap: 1.5 }) { mut v =>
+            v.text("cn_${idx}", it.name, name_st)
+            if it.path.starts_with("/") {
+                v.text("cp_${idx}", core.tilde_path(core.dirname(it.path), s.home), path_st)
+            }
+            if !it.detail.is_empty() {
+                v.text("cd_${idx}", it.detail, det_st)
+            }
+            if blocked {
+                v.text("cb_${idx}", it.blocked, warn_st)
+            } else if !it.warning.is_empty() {
+                v.text("cw_${idx}", it.warning, warn_st)
+            }
+        }
+        match it.target {
+            core.ActionTarget.DockerRunningContainer { .. } => draw_pill_dot(mut v, "pr_${idx}", "Running", C_ORANGE),
+            core.ActionTarget.GitWorktree { state, .. } => {
+                if state is core.WorktreeState.Dirty { v.text("pd_${idx}", "Dirty", tag_dirty) }
+            }
+            _ => {}
+        }
+        if core.item_needs_review(it) {
+            v.text("prv_${idx}", "Review", tag_rev)
+        }
+        if blocked {
+            draw_pill_dot(mut v, "pbl_${idx}", "In use", C_ORANGE)
+        }
+        v.text("csz_${idx}", core.format_bytes(it.size_bytes), sz_st)
+        if it.path.starts_with("/") {
+            draw_icon_btn(mut v, "cf_${idx}", "folder", C_SECONDARY, Msg.RevealInFinder { path: it.path.clone() })
+        }
+    }
+}
+
+// MARK: - Duplicates Pane (1-to-1 `DuplicatesView.swift`)
+
+pub fn draw_duplicates(s: AppState, mut v: ui.View<Msg>) {
+    let card = v.style(style_card())
+    let prim = v.style(style_btn_primary())
+    let ghost = v.style(style_btn_ghost())
+    let danger = v.style(style_btn_danger())
+    let sub = v.style(style_text(12.0, C_SECONDARY))
+    let ct = v.style(style_text(14.0, C_TEXT, ui.FACE_SEMIBOLD))
+
+    let sel_c = s.dup_selected.len()
+    let sel_b = dup_selected_bytes(s)
+    let wasted = total_dup_wasted(s)
+    let status = if s.dup_scanning {
+        "Scanning folders for duplicate files…"
+    } else if !s.dup_scanned {
+        "Compares files by exact size, then verifies with full streaming content hash."
+    } else if s.dup_groups.is_empty() {
+        "No duplicate files found."
+    } else {
+        "${s.dup_groups.len()} group(s) · ${core.format_bytes(wasted)} reclaimable"
+    }
+
+    draw_pane_header(mut v, "du_hdr", "Duplicates", status) { mut v =>
+        if !s.dup_groups.is_empty() {
+            v.button_styled("du_ko", "Keep oldest", ghost, Msg.DupAutoSelect { mode: 0u8 })
+            v.button_styled("du_ks", "Keep shortest path", ghost, Msg.DupAutoSelect { mode: 1u8 })
+            if sel_c > 0 { v.button_styled("du_cl", "Clear", ghost, Msg.DupClearSelect) }
+        }
+        v.button_styled("du_sc", if s.dup_scanning { "Scanning…" } else { "Scan" }, if sel_c == 0 { prim } else { ghost }, Msg.ScanDuplicates)
+        if sel_c > 0 {
+            v.button_styled("du_tr", "Trash ${sel_c} · ${core.format_bytes(sel_b)}", danger, Msg.RequestDupConfirm)
+        }
+    }
+
+    if s.confirming_dup && sel_c > 0 {
+        let warn_st = v.style(style_callout(C_RED))
+        let wt = v.style(style_text(13.5, C_RED, ui.FACE_SEMIBOLD))
+        v.col("du_conf", ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: warn_st }) { mut v =>
+            v.text("dc_t", "Move ${sel_c} duplicate file(s) (${core.format_bytes(sel_b)}) to the Trash?", wt)
+            v.text("dc_m", "At least one copy of every group is always kept.", sub)
+            v.row("dc_b", ui.Box { w: ui.Sizing.Fill, gap: 8.0 }) { mut v =>
+                v.button_styled("dc_no", "Cancel", ghost, Msg.CancelDupConfirm)
+                v.button_styled("dc_yes", "Move to Trash", danger, Msg.ConfirmDupTrash)
+            }
+        }
+    }
+
+    // Folders & Min Size Card
+    let chip_st = v.style(style_chip())
+    let chip_txt = v.style(style_text(12.0, C_TEXT))
+    v.col("du_folders", ui.Box { w: ui.Sizing.Fill, gap: 10.0, style: card }) { mut v =>
+        v.row("df_h", ui.Box { w: ui.Sizing.Fill, gap: 7.0, align: ui.Align.Center }) { mut v =>
+            v.icon("df_ic", "folder", ui.Size { w: 13.5, h: 13.5 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_SECONDARY } })
+            v.text("df_t", "Folders", ct)
+            v.spacer("df_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+            v.button_styled("df_m1", if s.dup_min_mb == 1u64 { "Min 1 MB ✓" } else { "Min 1 MB" }, ghost, Msg.SetDupMinMB { mb: 1u64 })
+            v.button_styled("df_m10", if s.dup_min_mb == 10u64 { "Min 10 MB ✓" } else { "Min 10 MB" }, ghost, Msg.SetDupMinMB { mb: 10u64 })
+            v.button_styled("df_m100", if s.dup_min_mb == 100u64 { "Min 100 MB ✓" } else { "Min 100 MB" }, ghost, Msg.SetDupMinMB { mb: 100u64 })
+        }
+        v.row("df_chips", ui.Box { w: ui.Sizing.Fill, gap: 6.0 }) { mut v =>
+            let ri: u64 = 0
+            while ri < s.dup_roots.len() {
+                let r = s.dup_roots[ri]
+                v.row("drc_${ri}", ui.Box { w: ui.Sizing.Hug, gap: 5.0, align: ui.Align.Center, style: chip_st }) { mut v =>
+                    v.icon("drci_${ri}", "folder", ui.Size { w: 11.0, h: 11.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_SECONDARY } })
+                    v.text("drct_${ri}", core.basename(r), chip_txt)
+                    draw_icon_btn(mut v, "drcx_${ri}", "xmark", C_SECONDARY, Msg.RemoveDupRoot { idx: ri })
+                }
+                ri = ri + 1
+            }
+            if s.dup_roots.len() < 6 {
+                v.button_styled("df_rst", "Reset defaults", ghost, Msg.ResetDupRoots)
+            }
+        }
+    }
+
+    if !s.dup_scanned {
+        v.col("du_empty", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: card }) { mut v =>
+            v.icon("du_eic", "square.on.square", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_SECONDARY } })
+            let et = v.style(style_text(15.0, C_TEXT, ui.FACE_SEMIBOLD))
+            v.text("du_et", "No duplicates scanned yet", et)
+            v.text("du_es", "Files are grouped by exact size and verified with streaming 64 KB content hashing.", sub)
+            v.button_styled("du_escan", "Scan", prim, Msg.ScanDuplicates)
+        }
+        return
+    }
+
+    if s.dup_groups.is_empty() {
+        v.col("du_none", ui.Box { w: ui.Sizing.Fill, gap: 8.0, align: ui.Align.Center, style: card }) { mut v =>
+            v.icon("du_nic", "checkmark.circle", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_GREEN } })
+            let et = v.style(style_text(15.0, C_TEXT, ui.FACE_SEMIBOLD))
+            v.text("du_nt", "No duplicates found", et)
+            v.text("du_ns", "No byte-identical files larger than ${s.dup_min_mb} MB were found in the selected folders.", sub)
+        }
+        return
+    }
+
+    // Summary Card
+    v.row("du_sum", ui.Box { w: ui.Sizing.Fill, gap: 28.0, style: card }) { mut v =>
+        draw_big_stat(mut v, "ds_r", "Reclaimable", core.format_bytes(wasted), C_TEXT, Option.Some(P_FREE))
+        draw_big_stat(mut v, "ds_g", "Groups", "${s.dup_groups.len()}", C_TEXT, Option.None)
+        draw_big_stat(mut v, "ds_s", "Selected", "${sel_c}", if sel_c == 0 { C_SECONDARY } else { C_TEXT }, if sel_c == 0 { Option.None } else { Option.Some(C_ACCENT) })
+    }
+
+    // Group Cards
+    let mono = v.style(style_text(11.5, C_SECONDARY, ui.FACE_MONO))
+    let gi: u64 = 0
+    while gi < s.dup_groups.len() && gi < 30 {
+        let g = s.dup_groups[gi]
+        let g_title = if !g.files.is_empty() { core.basename(g.files[0]) } else { "${g.files.len()} copies" }
+        let g_wasted = g.size_bytes * (if g.files.len() > 1 { g.files.len() - 1 } else { 0u64 })
+        let kept_in_group: u64 = 0
+        for fp in g.files {
+            if !s.dup_selected.contains(fp) { kept_in_group = kept_in_group + 1 }
+        }
+        v.col("dg_${gi}", ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: card }) { mut v =>
+            v.row("dgh_${gi}", ui.Box { w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+                v.text("dgt_${gi}", g_title, ct)
+                v.spacer("dgsp_${gi}", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                v.text("dgtr_${gi}", "${g.files.len()} copies · ${core.format_bytes(g.size_bytes)} each · ${core.format_bytes(g_wasted)} reclaimable", sub)
+            }
+            let fi: u64 = 0
+            while fi < g.files.len() {
+                let fp = g.files[fi]
+                let is_sel = s.dup_selected.contains(fp)
+                let dis = !is_sel && kept_in_group <= 1
+                let rst = v.style(style_row(is_sel))
+                v.row("dgf_${gi}_${fi}", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: rst }) { mut v =>
+                    if !dis { v.on_click(Msg.ToggleDupFile { path: fp.clone(), group_idx: gi }) }
+                    draw_checkbox(mut v, "dgck_${gi}_${fi}", is_sel, dis, Msg.ToggleDupFile { path: fp.clone(), group_idx: gi })
+                    v.icon("dgic_${gi}_${fi}", fp, ui.Size { w: 18.0, h: 18.0 }, ui.IconSpec { kind: ui.IconKind.File, tint: ui.IconTint.Native { alpha: 1.0 } })
+                    v.text("dgp_${gi}_${fi}", core.tilde_path(core.dirname(fp), s.home), mono)
+                    v.spacer("dgfsp_${gi}_${fi}", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                    if !is_sel && kept_in_group < g.files.len() {
+                        draw_pill_dot(mut v, "dgkp_${gi}_${fi}", "Keep", C_GREEN)
+                    }
+                    draw_icon_btn(mut v, "dgop_${gi}_${fi}", "arrow.up.right.square", C_SECONDARY, Msg.OpenFile { path: fp.clone() })
+                    draw_icon_btn(mut v, "dgfd_${gi}_${fi}", "folder", C_SECONDARY, Msg.RevealInFinder { path: fp.clone() })
+                }
+                fi = fi + 1
+            }
+        }
+        gi = gi + 1
+    }
+}
+
+// MARK: - Applications Pane (1-to-1 `AppsView.swift`)
+
+pub fn draw_apps(s: AppState, mut v: ui.View<Msg>) {
+    let card = v.style(style_card())
+    let prim = v.style(style_btn_primary())
+    let ghost = v.style(style_btn_ghost())
+    let danger = v.style(style_btn_danger())
+    let sub = v.style(style_text(12.0, C_SECONDARY))
+    let ct = v.style(style_text(14.0, C_TEXT, ui.FACE_SEMIBOLD))
+
+    let status = if s.apps_scanning {
+        "Scanning /Applications and ~/Applications…"
+    } else if !s.apps_scanned {
+        "Lists apps in /Applications and ~/Applications with last-used dates, support files, and launch items."
+    } else {
+        "${s.apps.len()} installed applications"
+    }
+    draw_pane_header(mut v, "ap_hdr", "Applications", status) { mut v =>
+        v.button_styled("ap_scan", if s.apps_scanning { "Scanning…" } else { "Scan" }, prim, Msg.ScanApps)
+    }
+
+    // Uninstall Confirmation Panel (exact 1-to-1 with `AppsView` sheet, including root-owned TeamViewer)
+    if s.pending_uninstall_idx is Option.Some(idx) {
+        if idx < s.apps.len() {
+            let target = s.apps[idx]
+            let warn_st = v.style(style_callout(C_RED))
+            let wt = v.style(style_text(15.0, C_TEXT, ui.FACE_SEMIBOLD))
+            let body = v.style(style_text(12.5, C_TEXT))
+            let mono = v.style(style_text(11.5, C_TERTIARY, ui.FACE_MONO))
+            let rm_bytes = target.size_bytes + (if s.uninstall_inc_support { target.leftover_bytes } else { 0u64 })
+            v.col("ap_conf", ui.Box { w: ui.Sizing.Fill, gap: 10.0, style: warn_st }) { mut v =>
+                v.row("ac_h", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center }) { mut v =>
+                    v.icon("ac_ic", target.path, ui.Size { w: 32.0, h: 32.0 }, ui.IconSpec { kind: ui.IconKind.File, tint: ui.IconTint.Native { alpha: 1.0 } })
+                    v.text("ac_t", "Uninstall ${target.name}?", wt)
+                }
+                if target.needs_admin || (s.uninstall_inc_launch && !target.launch_items.is_empty()) {
+                    let adm_st = v.style(style_text(12.0, C_BLUE))
+                    v.text("ac_adm", "Owned by root or includes system launch items — macOS will ask for your administrator password, then move everything reversibly to Trash.", adm_st)
+                }
+                v.row("ac_sup", ui.Box { w: ui.Sizing.Fill, gap: 8.0, align: ui.Align.Center }) { mut v =>
+                    if !target.leftovers.is_empty() { v.on_click(Msg.ToggleUninstallSupport) }
+                    draw_checkbox(mut v, "ac_sck", s.uninstall_inc_support, target.leftovers.is_empty(), Msg.ToggleUninstallSupport)
+                    v.text("ac_slb", "Also move ${target.leftovers.len()} support file(s) (${core.format_bytes(target.leftover_bytes)}) to Trash", body)
+                }
+                if !target.launch_items.is_empty() {
+                    v.row("ac_li", ui.Box { w: ui.Sizing.Fill, gap: 8.0, align: ui.Align.Center }) { mut v =>
+                        v.on_click(Msg.ToggleUninstallLaunch)
+                        draw_checkbox(mut v, "ac_lck", s.uninstall_inc_launch, false, Msg.ToggleUninstallLaunch)
+                        v.text("ac_llb", "Also stop & move ${target.launch_items.len()} background launch item(s) / helper(s) to Trash", body)
+                    }
+                }
+                let li: u64 = 0
+                while li < target.leftovers.len() && li < 4 {
+                    v.text("ac_lf_${li}", "  ${core.tilde_path(target.leftovers[li], s.home)}", mono)
+                    li = li + 1
+                }
+                v.text("ac_note", "Everything moves to the Trash and can be restored.", sub)
+                v.row("ac_btns", ui.Box { w: ui.Sizing.Fill, gap: 8.0 }) { mut v =>
+                    v.spacer("ac_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                    v.button_styled("ac_no", "Cancel", ghost, Msg.CancelUninstall)
+                    v.button_styled(
+                        "ac_yes",
+                        "Move to Trash (${core.format_bytes(rm_bytes)})",
+                        danger,
+                        Msg.ConfirmUninstall { include_leftovers: s.uninstall_inc_support, include_launch: s.uninstall_inc_launch },
+                    )
+                }
+            }
+        }
+    }
+
+    if !s.apps_scanned {
+        v.col("ap_empty", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: card }) { mut v =>
+            v.icon("ap_eic", "square.grid.2x2", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_SECONDARY } })
+            let et = v.style(style_text(15.0, C_TEXT, ui.FACE_SEMIBOLD))
+            v.text("ap_et", "No apps scanned", et)
+            v.text("ap_es", "Lists apps in /Applications and ~/Applications with last-used dates and support files.", sub)
+            v.button_styled("ap_escan", "Scan", prim, Msg.ScanApps)
+        }
+        return
+    }
+
+    let tot_app: u64 = 0
+    let tot_sup: u64 = 0
+    let unused_n = count_unused_apps(s)
+    for a in s.apps {
+        tot_app = tot_app + a.size_bytes
+        tot_sup = tot_sup + a.leftover_bytes
+    }
+
+    // Summary Card
+    v.row("ap_sum", ui.Box { w: ui.Sizing.Fill, gap: 28.0, style: card }) { mut v =>
+        draw_big_stat(mut v, "as_n", "Apps", "${s.apps.len()}", C_TEXT, Option.None)
+        draw_big_stat(mut v, "as_u", "Unused ${s.apps_unused_days}+ days", "${unused_n}", if unused_n == 0 { C_SECONDARY } else { C_TEXT }, if unused_n == 0 { Option.None } else { Option.Some(C_ORANGE) })
+        draw_big_stat(mut v, "as_s", "App size", core.format_bytes(tot_app), C_TEXT, Option.None)
+        draw_big_stat(mut v, "as_l", "Support data", core.format_bytes(tot_sup), C_SECONDARY, Option.None)
+    }
+
+    // Search, Unused Toggle, Threshold & Sort Bar
+    v.row("ap_fbar", ui.Box { w: ui.Sizing.Fill, gap: 8.0, align: ui.Align.Center }) { mut v =>
+        draw_search_field(mut v, "ap_q", "Search apps or bundle IDs…", s.apps_query, |move q| Msg.SetAppsQuery { q: move q })
+        v.button_styled("ap_uo", if s.apps_only_unused { "Unused only ✓" } else { "Unused only" }, ghost, Msg.ToggleAppsOnlyUnused)
+        v.button_styled("ap_th", "${s.apps_unused_days}+ days", ghost, Msg.CycleAppsUnusedDays)
+        let sort_lbl = match s.apps_sort {
+            0u8 => "Largest",
+            1u8 => "Least recently used",
+            2u8 => "Name",
+            _ => "Most support data",
+        }
+        v.button_styled("ap_so", sort_lbl, ghost, Msg.CycleAppsSort)
+    }
+
+    // Filter & sort indices
+    let vis_idx: Vec<u64> = []
+    let ai: u64 = 0
+    while ai < s.apps.len() {
+        let a = s.apps[ai]
+        let q_ok = if s.apps_query.is_empty() {
+            true
+        } else {
+            core.str_contains_ci(a.name, s.apps_query) || core.str_contains_ci(a.bundle_id, s.apps_query)
+        }
+        let u_ok = !s.apps_only_unused || core.app_is_unused(a, s.now_s, s.apps_unused_days)
+        if q_ok && u_ok { vis_idx.push(ai) }
+        ai = ai + 1
+    }
+
+    v.col("ap_list", ui.Box { w: ui.Sizing.Fill, gap: 4.0, style: card }) { mut v =>
+        v.row("apl_h", ui.Box { w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+            v.text("apl_t", if s.apps_only_unused { "Unused" } else { "Applications" }, ct)
+            v.spacer("apl_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+            v.text("apl_c", "${vis_idx.len()}", sub)
+        }
+        if vis_idx.is_empty() {
+            v.text("apl_none", "No apps match these filters.", sub)
+        } else {
+            let name_st = v.style(style_text(13.0, C_TEXT, ui.FACE_MEDIUM))
+            let ver_st = v.style(style_text(11.0, C_TERTIARY))
+            let sz_st = v.style(style_text(12.5, C_TEXT, ui.FACE_MONO))
+            let sup_sz_st = v.style(style_text(11.0, C_TERTIARY, ui.FACE_MONO))
+            let apple_tag = v.style(style_tag_solid(C_TERTIARY))
+            let vi: u64 = 0
+            while vi < vis_idx.len() && vi < 80 {
+                let idx = vis_idx[vi]
+                let a = s.apps[idx]
+                let is_unused = core.app_is_unused(a, s.now_s, s.apps_unused_days)
+                let age_st = v.style(style_text(12.0, if is_unused { C_ORANGE } else { C_SECONDARY }))
+                let rst = v.style(style_row(false))
+                v.row("apr_${idx}", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: rst }) { mut v =>
+                    v.icon("api_${idx}", a.path, ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec { kind: ui.IconKind.File, tint: ui.IconTint.Native { alpha: 1.0 } })
+                    v.col("apc_${idx}", ui.Box { w: ui.Sizing.Fill, gap: 1.5 }) { mut v =>
+                        v.row("apnt_${idx}", ui.Box { w: ui.Sizing.Hug, gap: 6.0, align: ui.Align.Center }) { mut v =>
+                            v.text("apn_${idx}", a.name, name_st)
+                            if !a.version.is_empty() { v.text("apv_${idx}", a.version, ver_st) }
+                        }
+                        let age_txt = if a.last_used_s > 0 { "Used ${core.format_age(a.last_used_s, s.now_s)}" } else { a.bundle_id.clone() }
+                        let sup_txt = if !a.leftovers.is_empty() { "${age_txt} · ${a.leftovers.len()} support file(s) (${core.format_bytes(a.leftover_bytes)})" } else { age_txt }
+                        v.text("apd_${idx}", sup_txt, age_st)
+                    }
+                    if a.is_apple { v.text("apa_${idx}", "Apple", apple_tag) }
+                    if a.needs_admin && !a.is_apple { draw_pill_dot(mut v, "apad_${idx}", "Admin", C_ORANGE) }
+                    v.col("apsz_${idx}", ui.Box { w: ui.Sizing.Hug, gap: 1.0, align: ui.Align.End }) { mut v =>
+                        v.text("aps_${idx}", core.format_bytes(a.size_bytes), sz_st)
+                        if a.leftover_bytes > 0 {
+                            v.text("apls_${idx}", "+${core.format_bytes(a.leftover_bytes)}", sup_sz_st)
+                        }
+                    }
+                    draw_icon_btn(mut v, "apfd_${idx}", "folder", C_SECONDARY, Msg.RevealInFinder { path: a.path.clone() })
+                    if !a.is_apple {
+                        draw_icon_btn(mut v, "aprm_${idx}", "trash", C_SECONDARY, Msg.RequestUninstall { idx: idx })
+                    }
+                }
+                vi = vi + 1
+            }
+        }
+    }
+}

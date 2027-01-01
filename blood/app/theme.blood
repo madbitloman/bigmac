@@ -1,0 +1,393 @@
+namespace app
+
+// MARK: - Exact Original BigMac Matte Graphite Dark Palette (`Theme.swift` + `Cards.swift`)
+
+pub const C_CANVAS: ui.Color = ui.Color.srgb(21u8, 22u8, 25u8, 1.0)         // #151619 quiet window canvas
+pub const C_SIDEBAR: ui.Color = ui.Color.srgb(25u8, 26u8, 30u8, 1.0)        // native macOS dark sidebar
+pub const C_CARD: ui.Color = ui.Color.srgb(29u8, 31u8, 35u8, 1.0)           // #1D1F23 borderless matte tile
+pub const C_ELEVATED: ui.Color = ui.Color.srgb(42u8, 45u8, 51u8, 1.0)       // #2A2D33 elevated control surface
+pub const C_SELECTED: ui.Color = ui.Color.srgb(255u8, 255u8, 255u8, 0.085)  // active selection
+pub const C_HOVER: ui.Color = ui.Color.srgb(255u8, 255u8, 255u8, 0.055)     // subtle hover wash
+pub const C_PRESSED: ui.Color = ui.Color.srgb(255u8, 255u8, 255u8, 0.12)    // tactile press wash
+pub const C_BORDER: ui.Color = ui.Color.srgb(255u8, 255u8, 255u8, 0.09)     // hairline border
+pub const C_BORDER_HOVER: ui.Color = ui.Color.srgb(255u8, 255u8, 255u8, 0.18)
+pub const C_TEXT: ui.Color = ui.Color.srgb(240u8, 241u8, 244u8, 1.0)        // #F0F1F4 primary text
+pub const C_SECONDARY: ui.Color = ui.Color.srgb(156u8, 163u8, 175u8, 1.0)   // secondary label
+pub const C_TERTIARY: ui.Color = ui.Color.srgb(108u8, 115u8, 128u8, 1.0)    // tertiary label
+
+// Primary monochrome fill & ink (`Theme.primaryFill` / `Theme.primaryInk`)
+pub const C_PRIMARY_FILL: ui.Color = ui.Color.srgb(240u8, 241u8, 244u8, 1.0)
+pub const C_PRIMARY_HOVER: ui.Color = ui.Color.srgb(220u8, 222u8, 228u8, 1.0)
+pub const C_PRIMARY_PRESS: ui.Color = ui.Color.srgb(192u8, 195u8, 204u8, 1.0)
+pub const C_PRIMARY_INK: ui.Color = ui.Color.srgb(18u8, 19u8, 22u8, 1.0)
+
+// Accessible opaque destructive fill (`Theme.dangerFill`)
+pub const C_DANGER: ui.Color = ui.Color.srgb(179u8, 55u8, 55u8, 1.0)        // #B33737
+pub const C_DANGER_HOVER: ui.Color = ui.Color.srgb(157u8, 46u8, 46u8, 1.0)  // #9D2E2E
+pub const C_DANGER_PRESS: ui.Color = ui.Color.srgb(134u8, 38u8, 38u8, 1.0)
+
+// Restrained semantic tones
+pub const C_ACCENT: ui.Color = ui.Color.srgb(123u8, 164u8, 220u8, 1.0)      // #7BA4DC
+pub const C_RED: ui.Color = ui.Color.srgb(223u8, 107u8, 107u8, 1.0)         // #DF6B6B
+pub const C_ORANGE: ui.Color = ui.Color.srgb(212u8, 155u8, 84u8, 1.0)       // #D49B54
+pub const C_YELLOW: ui.Color = ui.Color.srgb(199u8, 176u8, 98u8, 1.0)       // #C7B062
+pub const C_GREEN: ui.Color = ui.Color.srgb(92u8, 181u8, 133u8, 1.0)        // #5CB585
+pub const C_BLUE: ui.Color = ui.Color.srgb(123u8, 164u8, 220u8, 1.0)        // #7BA4DC
+
+// Restrained architectural chart palette (`Palette` in `Cards.swift`)
+pub const P_CPU: ui.Color = ui.Color.srgb(143u8, 155u8, 184u8, 1.0)         // #8F9BB8
+pub const P_RAM: ui.Color = ui.Color.srgb(201u8, 167u8, 115u8, 1.0)         // #C9A773
+pub const P_SSD: ui.Color = ui.Color.srgb(107u8, 175u8, 167u8, 1.0)         // #6BAFA7
+pub const P_USER: ui.Color = ui.Color.srgb(118u8, 155u8, 199u8, 1.0)        // #769BC7
+pub const P_SYSTEM: ui.Color = ui.Color.srgb(201u8, 121u8, 121u8, 1.0)      // #C97979
+pub const P_FREE: ui.Color = ui.Color.srgb(92u8, 181u8, 133u8, 1.0)         // #5CB585
+
+pub fn category_color(c: core.CleanCategory) -> ui.Color {
+    match c {
+        core.CleanCategory.UserCaches => ui.Color.srgb(108u8, 147u8, 189u8, 1.0),
+        core.CleanCategory.Logs => ui.Color.srgb(136u8, 147u8, 178u8, 1.0),
+        core.CleanCategory.XcodeCaches => ui.Color.srgb(98u8, 166u8, 158u8, 1.0),
+        core.CleanCategory.XcodeArchives => ui.Color.srgb(110u8, 164u8, 188u8, 1.0),
+        core.CleanCategory.PackageCaches => ui.Color.srgb(111u8, 163u8, 132u8, 1.0),
+        core.CleanCategory.Docker => ui.Color.srgb(122u8, 148u8, 184u8, 1.0),
+        core.CleanCategory.Worktrees => ui.Color.srgb(179u8, 143u8, 111u8, 1.0),
+        core.CleanCategory.LocalDatabases => ui.Color.srgb(154u8, 150u8, 142u8, 1.0),
+        core.CleanCategory.Trash => ui.Color.srgb(186u8, 134u8, 120u8, 1.0),
+        core.CleanCategory.Screenshots => ui.Color.srgb(194u8, 163u8, 112u8, 1.0),
+        core.CleanCategory.OldDownloads => ui.Color.srgb(172u8, 146u8, 116u8, 1.0),
+        core.CleanCategory.LargeFiles => ui.Color.srgb(110u8, 115u8, 125u8, 1.0),
+    }
+}
+
+pub fn risk_color(r: core.RiskLevel) -> ui.Color {
+    match r {
+        core.RiskLevel.High => C_RED,
+        core.RiskLevel.Medium => C_ORANGE,
+        core.RiskLevel.Low => C_YELLOW,
+        core.RiskLevel.None => C_GREEN,
+    }
+}
+
+// MARK: - Spacing & Interactive Style Builders (with distinct hover + pressed states)
+
+pub fn pad_all(p: f32) -> ui.Insets {
+    ui.Insets { left: p, top: p, right: p, bottom: p }
+}
+
+pub fn pad_xy(x: f32, y: f32) -> ui.Insets {
+    ui.Insets { left: x, top: y, right: x, bottom: y }
+}
+
+pub fn style_card() -> ui.Style {
+    ui.Style {
+        bg: Option.Some(C_CARD),
+        radius: 10.0,
+        pad: pad_all(16.0),
+    }
+}
+
+pub fn style_callout(tint: ui.Color) -> ui.Style {
+    ui.Style {
+        bg: Option.Some(C_CARD),
+        radius: 8.0,
+        pad: pad_xy(12.0, 10.0),
+        border: Option.Some(tint),
+        border_w: 1.0,
+    }
+}
+
+pub fn style_btn_primary() -> ui.Style {
+    ui.Style {
+        bg: Option.Some(C_PRIMARY_FILL),
+        hover_bg: Option.Some(C_PRIMARY_HOVER),
+        pressed_bg: Option.Some(C_PRIMARY_PRESS),
+        color: Option.Some(C_PRIMARY_INK),
+        radius: 6.0,
+        pad: pad_xy(12.0, 5.5),
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD, explicit_face: true },
+    }
+}
+
+pub fn style_btn_ghost() -> ui.Style {
+    ui.Style {
+        bg: Option.Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.045)),
+        hover_bg: Option.Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.095)),
+        pressed_bg: Option.Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.14)),
+        color: Option.Some(C_TEXT),
+        radius: 6.0,
+        pad: pad_xy(10.0, 5.5),
+        border: Option.Some(C_BORDER),
+        hover_border: Option.Some(C_BORDER_HOVER),
+        border_w: 1.0,
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true },
+    }
+}
+
+pub fn style_btn_danger() -> ui.Style {
+    ui.Style {
+        bg: Option.Some(C_DANGER),
+        hover_bg: Option.Some(C_DANGER_HOVER),
+        pressed_bg: Option.Some(C_DANGER_PRESS),
+        color: Option.Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)),
+        radius: 6.0,
+        pad: pad_xy(12.0, 5.5),
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD, explicit_face: true },
+    }
+}
+
+/// Segmented control pill — uses `ui.Color.clear()` when inactive so `Kind.Button` never falls back to `#111113`!
+pub fn style_seg(active: bool) -> ui.Style {
+    ui.Style {
+        bg: if active { Option.Some(C_ELEVATED) } else { Option.Some(ui.Color.clear()) },
+        hover_bg: Option.Some(if active { C_ELEVATED } else { C_HOVER }),
+        pressed_bg: Option.Some(C_PRESSED),
+        color: Option.Some(if active { C_TEXT } else { C_SECONDARY }),
+        hover_color: Option.Some(C_TEXT),
+        radius: 5.5,
+        pad: pad_xy(10.0, 4.5),
+        font: ui.Font { size_pt: 12.0, face: if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, explicit_face: true },
+    }
+}
+
+pub fn style_nav(active: bool) -> ui.Style {
+    ui.Style {
+        bg: if active { Option.Some(C_SELECTED) } else { Option.Some(ui.Color.clear()) },
+        hover_bg: Option.Some(if active { C_SELECTED } else { C_HOVER }),
+        pressed_bg: Option.Some(C_PRESSED),
+        color: Option.Some(if active { C_TEXT } else { C_SECONDARY }),
+        radius: 6.0,
+        pad: pad_xy(10.0, 6.5),
+        font: ui.Font { size_pt: 13.5, face: if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, explicit_face: true },
+    }
+}
+
+pub fn style_row(selected: bool) -> ui.Style {
+    ui.Style {
+        bg: if selected { Option.Some(C_SELECTED) } else { Option.Some(ui.Color.clear()) },
+        hover_bg: Option.Some(if selected { C_SELECTED } else { C_HOVER }),
+        pressed_bg: Option.Some(C_PRESSED),
+        radius: 6.0,
+        pad: pad_xy(10.0, 7.0),
+    }
+}
+
+pub fn style_text(size_pt: f32, color: ui.Color, face: u8 = ui.FACE_REGULAR) -> ui.Style {
+    ui.Style {
+        color: Option.Some(color),
+        font: ui.Font { size_pt: size_pt, face: face, explicit_face: true },
+    }
+}
+
+pub fn style_tag_solid(tint: ui.Color) -> ui.Style {
+    ui.Style {
+        bg: Option.Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.06)),
+        color: Option.Some(tint),
+        radius: 5.0,
+        pad: pad_xy(7.0, 2.5),
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM, explicit_face: true },
+    }
+}
+
+pub fn style_chip() -> ui.Style {
+    ui.Style {
+        bg: Option.Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.055)),
+        radius: 6.0,
+        pad: pad_xy(8.0, 4.0),
+    }
+}
+
+// MARK: - Reusable Original BigMac UI Components (all `v.on_click` placed INSIDE containers!)
+
+pub fn draw_hairline(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: Option.Some(C_BORDER) })
+    v.row(key, ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fixed { pt: 1.0 }, style: st }) { mut _v => }
+}
+
+pub fn draw_dot(mut v: ui.View<Msg>, key: str, color: ui.Color, size: f32 = 6.5) {
+    let st = v.style(ui.Style { bg: Option.Some(color), radius: size * 0.5 })
+    v.row(key, ui.Box { w: ui.Sizing.Fixed { pt: size }, h: ui.Sizing.Fixed { pt: size }, style: st }) { mut _v => }
+}
+
+pub fn draw_pill_dot(mut v: ui.View<Msg>, key: str, text: str, tint: ui.Color) {
+    let lbl = v.style(style_text(11.0, C_TEXT, ui.FACE_MEDIUM))
+    v.row(key, ui.Box { w: ui.Sizing.Hug, gap: 5.0, align: ui.Align.Center }) { mut v =>
+        draw_dot(mut v, "${key}_d", tint, 6.0)
+        v.text("${key}_t", text, lbl)
+    }
+}
+
+pub fn draw_big_stat(mut v: ui.View<Msg>, key: str, label: str, value: str, val_color: ui.Color, dot: Option<ui.Color>) {
+    let lbl_st = v.style(style_text(12.0, C_SECONDARY, ui.FACE_REGULAR))
+    let val_st = v.style(style_text(22.0, val_color, ui.FACE_SEMIBOLD))
+    v.col(key, ui.Box { w: ui.Sizing.Hug, gap: 2.0 }) { mut v =>
+        v.row("${key}_l", ui.Box { w: ui.Sizing.Hug, gap: 5.0, align: ui.Align.Center }) { mut v =>
+            if dot is Option.Some(dc) {
+                draw_dot(mut v, "${key}_d", dc, 6.0)
+            }
+            v.text("${key}_lt", label, lbl_st)
+        }
+        v.text("${key}_v", value, val_st)
+    }
+}
+
+pub fn draw_stat_tile(mut v: ui.View<Msg>, key: str, label: str, count: u64, color: ui.Color, is_on: bool, move msg: Msg) {
+    let bg: Option<ui.Color> = if is_on { Option.Some(C_ELEVATED) } else { Option.Some(ui.Color.clear()) }
+    let border: Option<ui.Color> = if is_on { Option.Some(color) } else { Option.None }
+    let box_st = v.style(ui.Style {
+        bg: bg,
+        hover_bg: Option.Some(if is_on { C_ELEVATED } else { C_HOVER }),
+        pressed_bg: Option.Some(C_PRESSED),
+        radius: 6.0,
+        pad: pad_xy(9.0, 5.0),
+        border: border,
+        hover_border: Option.Some(if is_on { color } else { C_BORDER }),
+        border_w: 1.0,
+    })
+    let lbl_st = v.style(style_text(12.0, C_SECONDARY, ui.FACE_REGULAR))
+    let val_st = v.style(style_text(22.0, if count > 0 { C_TEXT } else { C_TERTIARY }, ui.FACE_SEMIBOLD))
+    v.col(key, ui.Box { w: ui.Sizing.Hug, gap: 2.0, style: box_st }) { mut v =>
+        if count > 0 || is_on {
+            v.on_click(move msg)
+            v.describe(if is_on { ui.SELECTED } else { 0u8 }, "${label}: ${count}")
+        }
+        v.row("${key}_h", ui.Box { w: ui.Sizing.Hug, gap: 5.0, align: ui.Align.Center }) { mut v =>
+            draw_dot(mut v, "${key}_d", if count > 0 { color } else { C_TERTIARY }, 6.0)
+            v.text("${key}_l", label, lbl_st)
+        }
+        v.text("${key}_c", "${count}", val_st)
+    }
+}
+
+pub fn draw_legend(mut v: ui.View<Msg>, key: str, color: ui.Color, label: str, value: str, stacked: bool) {
+    let lbl_st = v.style(style_text(12.0, C_SECONDARY, ui.FACE_REGULAR))
+    let val_st = v.style(style_text(12.0, C_TEXT, ui.FACE_MEDIUM))
+    if stacked {
+        v.col(key, ui.Box { w: ui.Sizing.Fill, gap: 2.0 }) { mut v =>
+            v.row("${key}_r", ui.Box { w: ui.Sizing.Hug, gap: 5.0, align: ui.Align.Center }) { mut v =>
+                draw_dot(mut v, "${key}_d", color, 7.0)
+                v.text("${key}_l", label, lbl_st)
+            }
+            v.text("${key}_v", "  ${value}", val_st)
+        }
+    } else {
+        v.row(key, ui.Box { w: ui.Sizing.Hug, gap: 5.0, align: ui.Align.Center }) { mut v =>
+            draw_dot(mut v, "${key}_d", color, 7.0)
+            v.text("${key}_l", label, lbl_st)
+            v.text("${key}_v", value, val_st)
+        }
+    }
+}
+
+pub fn draw_fact(mut v: ui.View<Msg>, key: str, label: str, value: str) {
+    let l = v.style(style_text(12.0, C_SECONDARY))
+    let val = v.style(style_text(13.5, C_TEXT, ui.FACE_MEDIUM))
+    v.col(key, ui.Box { w: ui.Sizing.Hug, gap: 2.0 }) { mut v =>
+        v.text("${key}_l", label, l)
+        v.text("${key}_v", value, val)
+    }
+}
+
+pub fn draw_stacked_bar(mut v: ui.View<Msg>, key: str, parts: Vec<(f32, ui.Color)>, total: f32, width_pt: f32, height_pt: f32 = 9.0) {
+    let track_st = v.style(ui.Style { bg: Option.Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.05)), radius: 3.0 })
+    v.canvas_static_styled(key, ui.Size { w: width_pt, h: height_pt }, track_st) { mut ctx =>
+        let safe_tot = if total > 0.001 { total } else { 1.0 }
+        let x: f32 = 0.0
+        let i: u64 = 0
+        while i < parts.len() {
+            let frac = parts[i].0 / safe_tot
+            if frac > 0.002 {
+                let seg_w = width_pt * frac
+                let draw_w = if seg_w > 2.5 { seg_w - 1.5 } else { seg_w }
+                let x1 = if x + draw_w > width_pt { width_pt } else { x + draw_w }
+                let c = parts[i].1
+                let a = ui.canvas.Pt.new(x, 0.0)
+                let b = ui.canvas.Pt.new(x1, 0.0)
+                let p = ui.canvas.Pt.new(x1, height_pt)
+                let d = ui.canvas.Pt.new(x, height_pt)
+                ctx.tri_solid(a, b, p, c, 0u32)
+                ctx.tri_solid(a, p, d, c, 0u32)
+                x = x + seg_w
+            }
+            i = i + 1
+        }
+    }
+}
+
+pub fn draw_cpu_bars(mut v: ui.View<Msg>, key: str, history: Vec<f32>, width_pt: f32, height_pt: f32 = 30.0) {
+    let st = v.style(ui.Style { bg: Option.Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.03)), radius: 4.0 })
+    v.canvas_static_styled(key, ui.Size { w: width_pt, h: height_pt }, st) { mut ctx =>
+        let n = history.len()
+        if n == 0 { return }
+        let slot_w = width_pt / 36.0
+        let bar_w = if slot_w > 3.0 { slot_w - 2.0 } else { slot_w * 0.7 }
+        let offset = if n < 36 { 36u64 - n } else { 0u64 }
+        let i: u64 = 0
+        while i < n && i < 36 {
+            let pct = history[i]
+            let norm = if pct > 100.0 { 1.0 } else if pct < 3.0 { 0.04 } else { pct / 100.0 }
+            let bh = norm * (height_pt - 4.0)
+            let x0 = (offset + i).to_f32() * slot_w + 1.0
+            let x1 = x0 + bar_w
+            let y0 = height_pt - 2.0 - bh
+            let y1 = height_pt - 2.0
+            let col = if pct >= 75.0 { C_RED } else if pct >= 45.0 { C_ORANGE } else { P_CPU }
+            let p0 = ui.canvas.Pt.new(x0, y0)
+            let p1 = ui.canvas.Pt.new(x1, y0)
+            let p2 = ui.canvas.Pt.new(x1, y1)
+            let p3 = ui.canvas.Pt.new(x0, y1)
+            ctx.tri_solid(p0, p1, p2, col, 0u32)
+            ctx.tri_solid(p0, p2, p3, col, 0u32)
+            i = i + 1
+        }
+    }
+}
+
+pub fn draw_checkbox(mut v: ui.View<Msg>, key: str, checked: bool, disabled: bool, move msg: Msg) {
+    let icon = if checked { "checkmark.square.fill" } else { "square" }
+    let tint = if disabled { C_TERTIARY } else if checked { C_ACCENT } else { C_SECONDARY }
+    let st = v.style(ui.Style {
+        hover_bg: if disabled { Option.None } else { Option.Some(C_HOVER) },
+        pressed_bg: if disabled { Option.None } else { Option.Some(C_PRESSED) },
+        radius: 4.0,
+        pad: pad_all(3.0),
+    })
+    let ic_st = v.style(ui.Style {
+        color: Option.Some(tint),
+        hover_color: Option.Some(if disabled { C_TERTIARY } else { C_TEXT }),
+        inherit_hover: true,
+    })
+    v.row(key, ui.Box { w: ui.Sizing.Hug, h: ui.Sizing.Hug, align: ui.Align.Center, style: st }) { mut v =>
+        if !disabled { v.on_click(move msg) }
+        v.icon_styled(
+            "${key}_ic",
+            icon,
+            ui.Size { w: 16.0, h: 16.0 },
+            ui.IconSpec { kind: ui.IconKind.Symbol, weight: 1u8, tint: ui.IconTint.StyleInk },
+            ic_st,
+        )
+    }
+}
+
+pub fn draw_icon_btn(mut v: ui.View<Msg>, key: str, symbol: str, tint: ui.Color, move msg: Msg) {
+    let st = v.style(ui.Style {
+        hover_bg: Option.Some(C_HOVER),
+        pressed_bg: Option.Some(C_PRESSED),
+        radius: 5.0,
+        pad: pad_all(5.0),
+    })
+    let ic_st = v.style(ui.Style {
+        color: Option.Some(tint),
+        hover_color: Option.Some(C_TEXT),
+        inherit_hover: true,
+    })
+    v.row(key, ui.Box { w: ui.Sizing.Hug, h: ui.Sizing.Hug, align: ui.Align.Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.icon_styled(
+            "${key}_ic",
+            symbol,
+            ui.Size { w: 14.0, h: 14.0 },
+            ui.IconSpec { kind: ui.IconKind.Symbol, weight: 1u8, tint: ui.IconTint.StyleInk },
+            ic_st,
+        )
+    }
+}

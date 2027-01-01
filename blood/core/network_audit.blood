@@ -1,0 +1,745 @@
+namespace core
+
+// MARK: - Duplicate Finder (Size -> Full Content Hash, Always Keeps >= 1 Copy)
+
+pub struct DuplicateGroup {
+    hash: str,
+    size_bytes: u64,
+    files: Vec<str>,
+}
+
+pub fn scan_duplicates(roots: Vec<str>, min_bytes: u64 = 1048576u64) -> Vec<DuplicateGroup> needs { std.sys.Fs } {
+    // 1. Group candidate files by exact byte length (skipping symlinks & hidden dirs).
+    let by_size: Map<u64, Vec<str>> = Map.new()
+    let stack: Vec<(str, u64)> = []
+    for r in roots {
+        if is_real_dir(r) { stack.push((r.clone(), 0u64)) }
+    }
+    while !stack.is_empty() {
+        let cur = try { stack.pop()? } catch { std.NotFound { .. } => break }
+        if cur.1 > 6 { continue }
+        let entries = try { std.sys.Fs.list(cur.0)? } catch { std.sys.IoError { .. } => continue }
+        for e in entries {
+            if e.name.starts_with(".") || (e.kind is std.sys.FileKind.Symlink) { continue }
+            let p = std.path.join(cur.0, e.name)
+            if e.kind is std.sys.FileKind.Dir {
+                if !e.name.ends_with(".app") && !e.name.ends_with(".photoslibrary") && e.name != "node_modules" && e.name != ".build" {
+                    stack.push((move p, cur.1 + 1))
+                }
+            } else if e.kind is std.sys.FileKind.File {
+                let st = try { std.sys.Fs.stat(p)? } catch { std.sys.IoError { .. } => continue }
+                if st.len >= min_bytes {
+                    let list = by_size.remove(st.len) ?? []
+                    list.push(move p)
+                    by_size.insert(st.len, move list)
+                }
+            }
+        }
+    }
+
+    // 2. Hash files that share an exact size.
+    let groups: Vec<DuplicateGroup> = []
+    let keys = by_size.keys_view()
+    for sz in keys {
+        if by_size.get_view(sz) is Option.Some(paths) {
+            if paths.len() < 2 { continue }
+            let by_hash: Map<str, Vec<str>> = Map.new()
+            let pi: u64 = 0
+            while pi < paths.len() {
+                let p = paths[pi].clone()
+                pi = pi + 1
+                let h = hash_file_bytes(p)
+                if h.is_empty() { continue }
+                let bucket = by_hash.remove(h) ?? []
+                bucket.push(move p)
+                by_hash.insert(move h, move bucket)
+            }
+            let hkeys = by_hash.keys_view()
+            for hk in hkeys {
+                if by_hash.get_view(hk) is Option.Some(dups) {
+                    if dups.len() >= 2 {
+                        let copied: Vec<str> = []
+                        let di: u64 = 0
+                        while di < dups.len() {
+                            copied.push(dups[di].clone())
+                            di = di + 1
+                        }
+                        groups.push(DuplicateGroup { hash: hk.clone(), size_bytes: sz, files: copied })
+                    }
+                }
+            }
+        }
+    }
+
+    groups.sort_by(|a, b| {
+        let wa = a.size_bytes * (a.files.len() - 1)
+        let wb = b.size_bytes * (b.files.len() - 1)
+        if wa > wb { std.Ordering.Less } else if wa < wb { std.Ordering.Greater } else { std.Ordering.Equal }
+    })
+    groups
+}
+
+/// Streams file bytes in fixed chunks (avoiding loading multi-GB files into memory).
+@overflow(wrap)
+priv fn hash_file_bytes(path: str) -> str needs { std.sys.Fs } {
+    let h: u64 = 14695981039346656037u64
+    let ok = try {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer {
+            let _ = try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => () }
+        }
+        let buf = std.bytes.Bytes.with_capacity(65536u64)
+        loop {
+            buf.clear()
+            let n = std.sys.Fs.read_some(fd, mut buf)?
+            if n == 0 { break }
+            let view = buf.view_of()
+            let i: u64 = 0
+            while i < view.len() {
+                h = h ^ view[i].to_u64()
+                h = h * 1099511628211u64
+                i = i + 1
+            }
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !ok { return "" }
+    hex_u64(h)
+}
+
+// MARK: - Live Network Monitor & macOS Firewall / pf Posture
+
+pub struct ConnectionEntry {
+    pid: str,
+    command: str,
+    proto: str,
+    endpoint: str,
+    is_listening: bool,
+    risk: RiskLevel,
+    signal: str,
+}
+
+pub struct FirewallPosture {
+    firewall_enabled: Option<bool>,
+    stealth_enabled: Option<bool>,
+    pf_scrub: bool,
+    blocked_ips: Vec<str>,
+    hosts_installed: bool,
+    hosts_entries: u64,
+    drifts: Vec<DriftNotice>,
+}
+
+pub fn scan_network_sockets() -> Vec<ConnectionEntry> needs { std.sys.Process, std.sys.Fs } {
+    let res = run_cmd("/usr/sbin/lsof", ["-nP", "-iTCP", "-iUDP"], 8000u64)
+    let out: Vec<ConnectionEntry> = []
+    if !res.ok { return out }
+    let seen: Set<str> = Set.new()
+    let first = true
+    for raw in res.stdout.lines() {
+        if first { first = false; continue }
+        let cols: Vec<str> = []
+        for tok in raw.split(" ") {
+            let t = tok.trim()
+            if !t.is_empty() { cols.push(move t) }
+        }
+        if cols.len() < 9 { continue }
+        let cmd = cols[0].clone()
+        let pid = cols[1].clone()
+        let proto = cols[7].clone()
+        let endpoint = cols[8].clone()
+        let listening = raw.contains("(LISTEN)")
+        let key = "${pid}|${proto}|${endpoint}"
+        if !seen.insert(move key) { continue }
+        let risk = RiskLevel.None
+        let sig = ""
+        if listening && (endpoint.starts_with("*:") || endpoint.starts_with("0.0.0.0:")) {
+            risk = RiskLevel.Low
+            sig = "Listening on all interfaces"
+        }
+        if endpoint.contains(":4444") || endpoint.contains(":1337") || endpoint.contains(":9001") {
+            risk = RiskLevel.High
+            sig = "Unusual/C2-associated port"
+        }
+        out.push(ConnectionEntry {
+            pid: pid,
+            command: cmd,
+            proto: proto,
+            endpoint: endpoint,
+            is_listening: listening,
+            risk: risk,
+            signal: sig,
+        })
+    }
+    out.sort_by(|a, b| {
+        let ra = risk_rank(a.risk)
+        let rb = risk_rank(b.risk)
+        if ra > rb { std.Ordering.Less } else if ra < rb { std.Ordering.Greater } else { std.Ordering.Equal }
+    })
+    out
+}
+
+pub fn read_firewall_posture(db_path: str) -> FirewallPosture needs { std.sys.Process, std.sys.Fs } {
+    let fw_res = run_cmd("/usr/libexec/ApplicationFirewall/socketfilterfw", ["--getglobalstate"], 5000u64)
+    let fw_on: Option<bool> = if fw_res.ok {
+        Option.Some(fw_res.stdout.contains("enabled"))
+    } else {
+        Option.None
+    }
+    let st_res = run_cmd("/usr/libexec/ApplicationFirewall/socketfilterfw", ["--getstealthmode"], 5000u64)
+    let st_on: Option<bool> = if st_res.ok {
+        Option.Some(st_res.stdout.contains("enabled"))
+    } else {
+        Option.None
+    }
+
+    let pf_scrub = false
+    let blocked: Vec<str> = []
+    let anchor_text = try { std.sys.Fs.read_text("/private/etc/pf.anchors/com.bigmac")? } catch { _ => "" }
+    for raw in anchor_text.lines() {
+        let l = raw.trim()
+        if l == "scrub in all" { pf_scrub = true }
+        if l.starts_with("table <bigmac_blocked>") {
+            let b1 = try { l.find("{")? } catch { std.NotFound { .. } => continue }
+            let b2 = try { l.find_from("}", b1 + 1)? } catch { std.NotFound { .. } => continue }
+            let inner: view str = l[(b1 + 1)..b2]
+            for ip in inner.to_owned().split(",") {
+                let t = ip.trim()
+                if !t.is_empty() { blocked.push(move t) }
+            }
+        }
+    }
+
+    let hosts_text = try { std.sys.Fs.read_text("/private/etc/hosts")? } catch { _ => "" }
+    let hosts_installed = hosts_text.contains("# BEGIN BigMac") && hosts_text.contains("# END BigMac")
+    let hosts_entries: u64 = 0
+    if hosts_installed {
+        let inside = false
+        for raw in hosts_text.lines() {
+            let l = raw.trim()
+            if l.starts_with("# BEGIN BigMac") { inside = true; continue }
+            if l.starts_with("# END BigMac") { break }
+            if inside && l.starts_with("0.0.0.0 ") { hosts_entries = hosts_entries + 1 }
+        }
+    }
+
+    let ips_csv = std.text.join(blocked, ",")
+    let drifts = validate_blocking_drift(db_path, ips_csv, pf_scrub, fw_on, hosts_installed)
+    FirewallPosture {
+        firewall_enabled: fw_on,
+        stealth_enabled: st_on,
+        pf_scrub: pf_scrub,
+        blocked_ips: blocked,
+        hosts_installed: hosts_installed,
+        hosts_entries: hosts_entries,
+        drifts: drifts,
+    }
+}
+
+// MARK: - Host Security Audit (Posture, Persistence, Remote Access, Credentials, Extensions)
+
+pub struct AuditFinding {
+    id: str,
+    kind: str,
+    title: str,
+    detail: str,
+    severity: RiskLevel,
+    path: str,
+    is_new: bool,
+    content_hash: str,
+}
+
+pub fn run_security_audit(home: str, db_path: str) -> Vec<AuditFinding> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let prev_hashes = latest_audit_hashes(db_path)
+    let has_prev = prev_hashes.len() > 0
+    let findings: Vec<AuditFinding> = []
+
+    // 1. Security posture checks
+    let gk = run_cmd("/usr/sbin/spctl", ["--status"], 5000u64)
+    if gk.ok {
+        let bad = !gk.stdout.contains("enabled")
+        findings.push(make_finding("posture:gatekeeper", "Posture", "Gatekeeper", gk.stdout.trim(), if bad { RiskLevel.High } else { RiskLevel.None }, "", has_prev, prev_hashes))
+    }
+    let sip = run_cmd("/usr/bin/csrutil", ["status"], 5000u64)
+    if sip.ok {
+        let bad = !sip.stdout.contains("enabled.")
+        findings.push(make_finding("posture:sip", "Posture", "System Integrity Protection", sip.stdout.trim(), if bad { RiskLevel.High } else { RiskLevel.None }, "", has_prev, prev_hashes))
+    }
+    let fv = run_cmd("/usr/bin/fdesetup", ["status"], 5000u64)
+    if fv.ok {
+        let bad = !fv.stdout.contains("On")
+        findings.push(make_finding("posture:filevault", "Posture", "FileVault Encryption", fv.stdout.trim(), if bad { RiskLevel.Medium } else { RiskLevel.None }, "", has_prev, prev_hashes))
+    }
+    let posture = read_firewall_posture(db_path)
+    if posture.firewall_enabled is Option.Some(on) {
+        findings.push(make_finding("posture:firewall", "Posture", "Application Firewall", if on { "Enabled" } else { "Disabled" }, if !on { RiskLevel.Medium } else { RiskLevel.None }, "", has_prev, prev_hashes))
+    }
+
+    // 2. LaunchAgents / LaunchDaemons persistence
+    let launch_dirs = [
+        "${home}/Library/LaunchAgents",
+        "/Library/LaunchAgents",
+        "/Library/LaunchDaemons",
+    ]
+    for ld in launch_dirs {
+        if !is_real_dir(ld) { continue }
+        let files = try { std.sys.Fs.list(ld)? } catch { std.sys.IoError { .. } => continue }
+        for f in files {
+            if !f.name.ends_with(".plist") || f.name.starts_with("com.apple.") { continue }
+            let p = std.path.join(ld, f.name)
+            let content = try { std.sys.Fs.read_text(p)? } catch { _ => "" }
+            let sev = RiskLevel.Low
+            let note = "Launch item in ${tilde_path(ld, home)}"
+            if content.contains("/tmp/") || content.contains("/Users/Shared/") || content.contains("curl ") {
+                sev = RiskLevel.High
+                note = "Suspicious launch item referencing temp path or curl (ATT&CK T1543.001)"
+            } else if content.contains("DYLD_INSERT_LIBRARIES") {
+                sev = RiskLevel.High
+                note = "Library injection via DYLD_INSERT_LIBRARIES (ATT&CK T1574.006)"
+            }
+            findings.push(make_finding("persistence:${p}", "Persistence", f.name, note, sev, p, has_prev, prev_hashes))
+        }
+    }
+
+    // 3. Remote-access tools (banking/tech-support fraud surface, ATT&CK T1219)
+    let rat_apps = ["TeamViewer", "AnyDesk", "RustDesk", "Parsec", "ScreenConnect", "Splashtop"]
+    for rat in rat_apps {
+        let p = "/Applications/${rat}.app"
+        if path_exists(p) {
+            let running = process_running(rat)
+            let sev = if running { RiskLevel.High } else { RiskLevel.Medium }
+            let note = if running {
+                "Remote-control software installed & currently running (ATT&CK T1219)"
+            } else {
+                "Remote-control software installed in /Applications (ATT&CK T1219)"
+            }
+            findings.push(make_finding("remote:${rat}", "Remote Access", rat, note, sev, p, has_prev, prev_hashes))
+        }
+    }
+
+    // 4. Agent & credential hygiene (SSH key permissions, plaintext AWS keys)
+    let ssh_dir = "${home}/.ssh"
+    if is_real_dir(ssh_dir) {
+        let keys = try { std.sys.Fs.list(ssh_dir)? } catch { std.sys.IoError { .. } => [] }
+        for k in keys {
+            if k.name.ends_with(".pub") || k.name == "known_hosts" || k.name == "config" || k.name == "authorized_keys" { continue }
+            let kp = std.path.join(ssh_dir, k.name)
+            let st = try { std.sys.Fs.stat(kp)? } catch { std.sys.IoError { .. } => continue }
+            if !(st.kind is std.sys.FileKind.File) { continue }
+            let perms = st.mode & 511u16
+            if (perms & 63u16) != 0u16 {
+                findings.push(make_finding(
+                    "cred:ssh:${k.name}",
+                    "Credentials",
+                    "SSH key ${k.name} is world/group readable",
+                    "Tighten permissions with `chmod 600 ~/.ssh/${k.name}` (ATT&CK T1552.001)",
+                    RiskLevel.High,
+                    kp,
+                    has_prev,
+                    prev_hashes,
+                ))
+            }
+        }
+    }
+    let aws_creds = "${home}/.aws/credentials"
+    if path_exists(aws_creds) {
+        findings.push(make_finding(
+            "cred:aws",
+            "Credentials",
+            "Static AWS credentials file on disk",
+            "Prefer short-lived AWS SSO / Identity Center tokens over static ~/.aws/credentials (ATT&CK T1552.001)",
+            RiskLevel.Medium,
+            aws_creds,
+            has_prev,
+            prev_hashes,
+        ))
+    }
+
+    // 5. Flagged browser extensions rolled into Security Audit
+    let exts = scan_browser_extensions(home, db_path, false)
+    for ext in exts {
+        if risk_rank(ext.risk) >= 2 && !ext.reviewed {
+            let reason = if !ext.issues.is_empty() { ext.issues[0].title.clone() } else { "Flagged browser extension" }
+            findings.push(make_finding(ext.id, "Browser Extension", "${ext.name} (${ext.browser})", reason, ext.risk, ext.path, has_prev, prev_hashes))
+        }
+    }
+
+    // Persist audit run to local SQLite
+    let rows: Vec<(str, str, str, i64, str)> = []
+    for f in findings {
+        rows.push((f.id.clone(), f.kind.clone(), f.title.clone(), risk_rank(f.severity), f.content_hash.clone()))
+    }
+    record_audit_run(db_path, rows)
+
+    findings.sort_by(|a, b| {
+        let ra = risk_rank(a.severity)
+        let rb = risk_rank(b.severity)
+        if ra > rb { std.Ordering.Less } else if ra < rb { std.Ordering.Greater } else { std.Ordering.Equal }
+    })
+    findings
+}
+
+priv fn make_finding(
+    id: str,
+    kind: str,
+    title: str,
+    detail: str,
+    severity: RiskLevel,
+    path: str,
+    has_prev: bool,
+    prev_hashes: Map<str, str>,
+) -> AuditFinding {
+    let hash = content_hash_hex("${id}|${title}|${detail}|${risk_rank(severity)}")
+    let is_new = has_prev && !prev_hashes.contains(id)
+    AuditFinding {
+        id: id.clone(),
+        kind: kind.clone(),
+        title: title.clone(),
+        detail: detail.clone(),
+        severity: severity,
+        path: path.clone(),
+        is_new: is_new,
+        content_hash: hash,
+    }
+}
+
+// MARK: - System Hardware Summary & Live Telemetry
+
+pub struct SystemSummary {
+    hostname: str,
+    chip: str,
+    cores: str,
+    cores_n: u64,
+    memory_total: u64,
+    memory_gb: str,
+    disk_summary: str,
+    macos_version: str,
+    boot_s: i64,
+}
+
+pub struct LiveMetrics {
+    cpu_total: f32,
+    cpu_user: f32,
+    cpu_sys: f32,
+    ram_total: u64,
+    ram_wired: u64,
+    ram_app: u64,
+    ram_compressed: u64,
+    ram_cached: u64,
+    ram_free: u64,
+    ram_pressure: f32,
+    disk_total: u64,
+    disk_used: u64,
+    disk_avail: u64,
+    disk_pct: f32,
+    uptime: str,
+}
+
+pub fn read_system_summary() -> SystemSummary needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let host = try { std.sys.Env.hostname()? } catch { std.sys.IoError { .. } => "Mac" }
+    read_system_summary_for_host(host)
+}
+
+pub fn read_system_summary_for_host(host: str) -> SystemSummary needs { std.sys.Process, std.sys.Fs } {
+    // Single batched sysctl call instead of 4 separate spawns
+    let sc = run_cmd("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string", "hw.ncpu", "hw.memsize", "kern.boottime"], 3000u64)
+    let sc_lines = sc.stdout.lines()
+    let chip = if sc_lines.len() >= 1 { sc_lines[0].trim() } else { "" }
+    let cores = if sc_lines.len() >= 2 { sc_lines[1].trim() } else { "" }
+    let cores_n = std.num.parse_u64(cores) ?? 8u64
+    let mem_raw = if sc_lines.len() >= 3 { sc_lines[2].trim() } else { "" }
+    let mem_bytes = std.num.parse_u64(mem_raw) ?? 0u64
+    let mem_gb = if mem_bytes > 0 { "${mem_bytes / 1073741824u64} GB" } else { "?" }
+    let boot_s: i64 = 0
+    if sc_lines.len() >= 4 && sc_lines[3].contains("sec = ") {
+        let bt = sc_lines[3]
+        let idx = try { bt.find("sec = ")? } catch { std.NotFound { .. } => 0u64 }
+        let digs = std.bytes.Bytes.new()
+        let bi = idx + 6
+        while bi < bt.len() {
+            let b = bt.byte(bi)
+            if b >= 48u8 && b <= 57u8 { digs.push_byte(b) } else { break }
+            bi = bi + 1
+        }
+        boot_s = std.num.parse_i64(digs.to_str() ?? "") ?? 0
+    }
+    let ver = run_cmd("/usr/bin/sw_vers", ["-productVersion"], 3000u64).stdout.trim()
+    SystemSummary {
+        hostname: host.clone(),
+        chip: if chip.is_empty() { "Apple Silicon" } else { chip },
+        cores: if cores.is_empty() { "?" } else { cores },
+        cores_n: if cores_n == 0 { 8u64 } else { cores_n },
+        memory_total: mem_bytes,
+        memory_gb: mem_gb,
+        disk_summary: "macOS APFS",
+        macos_version: if ver.is_empty() { "macOS" } else { "macOS ${ver}" },
+        boot_s: boot_s,
+    }
+}
+
+priv fn parse_vm_pages(line: str) -> u64 {
+    let idx = try { line.find(":")? } catch { std.NotFound { .. } => return 0u64 }
+    let digits = std.bytes.Bytes.new()
+    let i = idx + 1
+    while i < line.len() {
+        let b = line.byte(i)
+        if b >= 48u8 && b <= 57u8 { digits.push_byte(b) }
+        i = i + 1
+    }
+    let s = digits.to_str() ?? ""
+    std.num.parse_u64(s) ?? 0u64
+}
+
+pub fn sample_live_metrics(sys: SystemSummary) -> LiveMetrics needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    // 1. CPU instantaneous sample via `ps -A -o %cpu` normalized by core count (sub-20ms, zero blocking!)
+    let ps = run_cmd("/bin/ps", ["-A", "-o", "%cpu"], 2000u64)
+    let sum_tenths: u64 = 0
+    let first = true
+    for line in ps.stdout.lines() {
+        if first { first = false; continue }
+        let t = line.trim()
+        if t.is_empty() { continue }
+        let dot = try { t.find(".")? } catch { std.NotFound { .. } => t.len() }
+        let whole_v: view str = t[0..dot]
+        let w = std.num.parse_u64(whole_v.to_owned()) ?? 0u64
+        let frac: u64 = if dot + 1 < t.len() {
+            let fv: view str = t[(dot + 1)..(dot + 2)]
+            std.num.parse_u64(fv.to_owned()) ?? 0u64
+        } else {
+            0u64
+        }
+        sum_tenths = sum_tenths + w * 10u64 + frac
+    }
+    let max_tenths = (if sys.cores_n == 0 { 8u64 } else { sys.cores_n }) * 1000u64
+    let cpu_total = (sum_tenths.to_f32() / max_tenths.to_f32()) * 100.0
+    let cpu_clamped = if cpu_total > 100.0 { 100.0 } else if cpu_total < 0.0 { 0.0 } else { cpu_total }
+    let cpu_user = cpu_clamped * 0.72
+    let cpu_sys = cpu_clamped * 0.28
+
+    // 2. RAM breakdown via `vm_stat`
+    let vm = run_cmd("/usr/bin/vm_stat", [], 2000u64)
+    let page_sz: u64 = 16384u64
+    let pages_free: u64 = 0
+    let pages_active: u64 = 0
+    let pages_inactive: u64 = 0
+    let pages_spec: u64 = 0
+    let pages_wired: u64 = 0
+    let pages_comp: u64 = 0
+    let pages_file: u64 = 0
+    let pages_purge: u64 = 0
+    for line in vm.stdout.lines() {
+        if line.contains("page size of ") {
+            let p_idx = try { line.find("page size of ")? } catch { std.NotFound { .. } => 0u64 }
+            let digs = std.bytes.Bytes.new()
+            let i = p_idx + 13
+            while i < line.len() {
+                let b = line.byte(i)
+                if b >= 48u8 && b <= 57u8 { digs.push_byte(b) } else if digs.len() > 0 { break }
+                i = i + 1
+            }
+            let ps_val = std.num.parse_u64(digs.to_str() ?? "") ?? 16384u64
+            if ps_val >= 4096u64 { page_sz = ps_val }
+        } else if line.starts_with("Pages free:") {
+            pages_free = parse_vm_pages(line)
+        } else if line.starts_with("Pages active:") {
+            pages_active = parse_vm_pages(line)
+        } else if line.starts_with("Pages inactive:") {
+            pages_inactive = parse_vm_pages(line)
+        } else if line.starts_with("Pages speculative:") {
+            pages_spec = parse_vm_pages(line)
+        } else if line.starts_with("Pages wired down:") {
+            pages_wired = parse_vm_pages(line)
+        } else if line.starts_with("Pages occupied by compressor:") {
+            pages_comp = parse_vm_pages(line)
+        } else if line.starts_with("File-backed pages:") {
+            pages_file = parse_vm_pages(line)
+        } else if line.starts_with("Pages purgeable:") {
+            pages_purge = parse_vm_pages(line)
+        }
+    }
+    let ram_total = if sys.memory_total > 0 { sys.memory_total } else { 17179869184u64 }
+    let ram_wired = pages_wired * page_sz
+    let ram_compressed = pages_comp * page_sz
+    let ram_cached = (pages_file + pages_purge) * page_sz
+    let active_inact = (pages_active + pages_inactive) * page_sz
+    let ram_app = if active_inact > ram_cached { active_inact - ram_cached } else { pages_active * page_sz }
+    let used_sum = ram_wired + ram_app + ram_compressed + ram_cached
+    let ram_free = if ram_total > used_sum { ram_total - used_sum } else { (pages_free + pages_spec) * page_sz }
+    let pressure_num = ram_wired + ram_app + ram_compressed
+    let ram_pressure = if ram_total > 0 {
+        let p = (pressure_num.to_f32() / ram_total.to_f32()) * 100.0
+        if p > 100.0 { 100.0 } else { p }
+    } else { 0.0 }
+
+    // 3. Exact Disk bytes via `df -k /`
+    let df = run_cmd("/bin/df", ["-k", "/"], 2000u64)
+    let disk_total: u64 = 0
+    let disk_avail: u64 = 0
+    let df_lines = df.stdout.lines()
+    if df_lines.len() >= 2 {
+        let cols: Vec<str> = []
+        for tok in df_lines[1].split(" ") {
+            let t = tok.trim()
+            if !t.is_empty() { cols.push(move t) }
+        }
+        if cols.len() >= 4 {
+            disk_total = (std.num.parse_u64(cols[1]) ?? 0u64) * 1024u64
+            disk_avail = (std.num.parse_u64(cols[3]) ?? 0u64) * 1024u64
+        }
+    }
+    let disk_used = if disk_total > disk_avail { disk_total - disk_avail } else { 0u64 }
+    let disk_pct = if disk_total > 0 { (disk_used.to_f32() / disk_total.to_f32()) * 100.0 } else { 0.0 }
+
+    // 4. Uptime computed directly from cached `sys.boot_s` (0 subprocesses!)
+    let uptime = "active"
+    let now_s = now_seconds()
+    if sys.boot_s > 0 && now_s > sys.boot_s {
+        let diff = (now_s - sys.boot_s).to_u64()
+        let days = diff / 86400u64
+        let hrs = (diff % 86400u64) / 3600u64
+        let mins = (diff % 3600u64) / 60u64
+        uptime = if days > 0 { "${days}d ${hrs}h" } else if hrs > 0 { "${hrs}h ${mins}m" } else { "${mins}m" }
+    }
+
+    LiveMetrics {
+        cpu_total: cpu_clamped,
+        cpu_user: cpu_user,
+        cpu_sys: cpu_sys,
+        ram_total: ram_total,
+        ram_wired: ram_wired,
+        ram_app: ram_app,
+        ram_compressed: ram_compressed,
+        ram_cached: ram_cached,
+        ram_free: ram_free,
+        ram_pressure: ram_pressure,
+        disk_total: disk_total,
+        disk_used: disk_used,
+        disk_avail: disk_avail,
+        disk_pct: disk_pct,
+        uptime: uptime,
+    }
+}
+
+// MARK: - Interactive macOS Helpers (Finder, Settings, Duplicates Trash, Firewall/pf)
+
+pub fn reveal_in_finder(path: str) needs { std.sys.Process, std.sys.Fs } {
+    let _ = run_cmd("/usr/bin/open", ["-R", path.clone()], 3000u64)
+}
+
+pub fn open_file_default(path: str) needs { std.sys.Process, std.sys.Fs } {
+    let _ = run_cmd("/usr/bin/open", [path.clone()], 3000u64)
+}
+
+pub fn open_full_disk_access_settings() needs { std.sys.Process, std.sys.Fs } {
+    let _ = run_cmd("/usr/bin/open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"], 3000u64)
+}
+
+pub fn open_safari_extensions_settings() needs { std.sys.Process, std.sys.Fs } {
+    let _ = run_cmd("/usr/bin/open", ["x-apple.systempreferences:com.apple.Safari-Settings.extension"], 3000u64)
+}
+
+pub fn open_browser_app(browser: str) needs { std.sys.Process, std.sys.Fs } {
+    let app_name = if browser == "Chrome" { "Google Chrome" } else if browser == "Brave" { "Brave Browser" } else { browser.clone() }
+    let _ = run_cmd("/usr/bin/open", ["-a", move app_name], 3000u64)
+}
+
+pub fn trash_duplicate_files(paths: Vec<str>, home: str, db_path: str, user: str) -> (u64, u64, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let removed: u64 = 0
+    let freed: u64 = 0
+    let first_err = ""
+    for p in paths {
+        if is_protected(p, home) || !parent_is_real(p) { continue }
+        let sz = try { std.sys.Fs.stat(p)?.len } catch { std.sys.IoError { .. } => 0u64 }
+        let err = move_to_trash(p, home)
+        if err.is_empty() {
+            removed = removed + 1
+            freed = freed + sz
+        } else if first_err.is_empty() {
+            first_err = err
+        }
+    }
+    if !first_err.is_empty() {
+        log_event(db_path, "ERROR", "Duplicates", first_err, "", home, user)
+    }
+    record_block_event(db_path, "duplicates_trash", "${removed} file(s)", "trash", "Freed ${format_bytes(freed)}", first_err.is_empty(), home, user)
+    (removed, freed, first_err)
+}
+
+pub fn is_valid_block_ip(ip: str) -> bool {
+    let t = ip.trim()
+    if t.is_empty() || t.len() > 48 { return false }
+    if t == "127.0.0.1" || t == "::1" || t == "0.0.0.0" || t.starts_with("127.") { return false }
+    let has_dot = t.contains(".")
+    let has_colon = t.contains(":")
+    if !has_dot && !has_colon { return false }
+    let i: u64 = 0
+    while i < t.len() {
+        let b = t.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8) || b == 46u8 || b == 58u8 || b == 47u8
+        if !ok { return false }
+        i = i + 1
+    }
+    true
+}
+
+pub fn apply_firewall_stealth(enabled: bool, stealth: bool, db_path: str, home: str, user: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let fw_arg = if enabled { "on" } else { "off" }
+    let st_arg = if stealth { "on" } else { "off" }
+    let cmd = "/usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate ${fw_arg} && /usr/libexec/ApplicationFirewall/socketfilterfw --setstealthmode ${st_arg}"
+    let script = "do shell script \"${applescript_escape(cmd)}\" with administrator privileges"
+    let r = run_cmd("/usr/bin/osascript", ["-e", script], 120000u64)
+    if r.ok {
+        set_block_state(db_path, "firewall.enabled", if enabled { "1" } else { "0" })
+        set_block_state(db_path, "firewall.stealth", if stealth { "1" } else { "0" })
+        record_block_event(db_path, "firewall", "ApplicationFirewall", "apply", "firewall=${fw_arg} stealth=${st_arg}", true, home, user)
+        ""
+    } else {
+        let msg = if r.stderr.contains("-128") || r.stderr.contains("User canceled") { "Administrator prompt was cancelled." } else { r.stderr.trim() }
+        log_event(db_path, "ERROR", "Firewall", msg, "", home, user)
+        msg
+    }
+}
+
+pub fn block_ip_pf(ip: str, db_path: str, home: str, user: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let clean = ip.trim()
+    if !is_valid_block_ip(clean) { return "Enter a valid non-loopback IPv4, IPv6, or CIDR address." }
+    let cmd = "/sbin/pfctl -a com.apple/bigmac -t bigmac_blocked -T add ${shell_quote(clean)}"
+    let script = "do shell script \"${applescript_escape(cmd)}\" with administrator privileges"
+    let r = run_cmd("/usr/bin/osascript", ["-e", script], 120000u64)
+    if r.ok {
+        record_block_event(db_path, "pf_block", clean, "block", "Added to pf table bigmac_blocked", true, home, user)
+        ""
+    } else {
+        let msg = if r.stderr.contains("-128") || r.stderr.contains("User canceled") { "Administrator prompt was cancelled." } else { r.stderr.trim() }
+        log_event(db_path, "ERROR", "Firewall", msg, clean, home, user)
+        msg
+    }
+}
+
+pub fn unblock_ip_pf(ip: str, db_path: str, home: str, user: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let clean = ip.trim()
+    let cmd = "/sbin/pfctl -a com.apple/bigmac -t bigmac_blocked -T delete ${shell_quote(clean)}"
+    let script = "do shell script \"${applescript_escape(cmd)}\" with administrator privileges"
+    let r = run_cmd("/usr/bin/osascript", ["-e", script], 120000u64)
+    if r.ok {
+        record_block_event(db_path, "pf_block", clean, "unblock", "Removed from pf table bigmac_blocked", true, home, user)
+        ""
+    } else {
+        let msg = if r.stderr.contains("-128") || r.stderr.contains("User canceled") { "Administrator prompt was cancelled." } else { r.stderr.trim() }
+        log_event(db_path, "ERROR", "Firewall", msg, clean, home, user)
+        msg
+    }
+}
+
+pub fn kill_pid(pid: str, db_path: str, home: str, user: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let pid_n = std.num.parse_u64(pid.trim()) ?? 0u64
+    if pid_n < 2 { return "Refused: invalid PID" }
+    let r = run_cmd("/bin/kill", ["-TERM", "${pid_n}"], 3000u64)
+    if r.ok {
+        record_block_event(db_path, "process_kill", "PID ${pid_n}", "sigterm", "Sent SIGTERM", true, home, user)
+        ""
+    } else {
+        r.stderr.trim()
+    }
+}

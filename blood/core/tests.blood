@@ -1,0 +1,221 @@
+namespace core
+
+test "path protection refuses system, home, and bundle internals" {
+    let home = "/Users/tester"
+    assert is_protected("/", home)
+    assert is_protected("/Users/tester", home)
+    assert is_protected("/System/Library/CoreServices", home)
+    assert is_protected("/usr/bin/git", home)
+    assert is_protected("/Applications/Foo.app/Contents/MacOS/Foo", home)
+    assert is_protected("/Users/tester/Pictures/Photos Library.photoslibrary/database", home)
+    assert !is_protected("/Applications/TeamViewer.app", home)
+    assert !is_protected("/Users/tester/Library/Developer/Xcode/DerivedData/MyApp", home)
+}
+
+test "redaction scrubs home paths and tokens" {
+    let gh_tok = "${"ghp"}_abc123456789"
+    let sl_tok = "${"xoxb"}-999-aaa"
+    let raw = "Error at /Users/alice/dev with Bearer tok_secret123 and ${gh_tok} and ${sl_tok}"
+    let clean = redact_text(raw, "/Users/alice", "alice")
+    assert clean.contains("~/dev")
+    assert !clean.contains("tok_secret123")
+    assert !clean.contains(gh_tok)
+    assert !clean.contains(sl_tok)
+}
+
+test "bsqlite store records errors, drift, audit runs, and redacted diagnostics" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bigmac-blood-store-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let db = "${tmp.path()}/bigmac.sqlite"
+
+        log_event(db, "ERROR", "Apps", "Failed removing TeamViewer with Bearer my_secret_tok99", "/Users/alice/app", "/Users/alice", "alice")
+        let errs = recent_errors(db, 10)
+        assert errs.len() == 1
+        assert errs[0].subsystem == "Apps"
+        assert !errs[0].message.contains("my_secret_tok99")
+        assert !errs[0].context.contains("/Users/alice")
+
+        set_block_state(db, "pf.blocked_ips", "203.0.113.9")
+        set_block_state(db, "pf.scrub_enabled", "1")
+        set_block_state(db, "hosts.installed", "1")
+        let drifts = validate_blocking_drift(db, "", false, Option.Some(true), false)
+        assert drifts.len() == 3
+
+        record_audit_run(db, [("audit:1", "Posture", "Firewall", 2, "hash1")])
+        let prev = latest_audit_hashes(db)
+        assert prev.contains("audit:1")
+        assert recent_audit_runs(db, 5).len() == 1
+
+        let report = export_diagnostics_markdown(db, "/Users/alice", "alice")
+        assert report.contains("BigMac (Blood) Diagnostic Report")
+        assert report.contains("TeamViewer")
+        assert !report.contains("my_secret_tok99")
+    }
+}
+
+test "docker helpers parse long-running status, sizes, volumes, and block VM disks" {
+    assert is_long_running_docker_status("Up 3 days")
+    assert is_long_running_docker_status("Up 2 weeks (healthy)")
+    assert !is_long_running_docker_status("Up 4 hours")
+    assert parse_docker_size("1.4GB (virtual 3GB)") == 1400000000u64
+    assert parse_docker_size("420MB") == 420000000u64
+
+    let dfv = "Local Volumes space usage:\n\nVOLUME NAME LINKS SIZE\npg_orphan 0 420MB\n\nBuild cache usage: 0B\n"
+    let vols = parse_docker_volume_sizes(dfv)
+    assert (vols.lookup("pg_orphan") ?? 0u64) == 420000000u64
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bigmac-blood-docker-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let vm_dir = "${tmp.path()}/Library/Containers/com.docker.docker/Data/vms/0/data"
+        std.sys.Fs.make_dir_all(vm_dir)?
+        std.sys.Fs.write("${vm_dir}/Docker.raw", [1u8, 2u8, 3u8, 4u8])?
+        let vm_items = scan_docker_vm_disks(tmp.path(), 1700000000)
+        assert vm_items.len() == 1
+        assert !vm_items[0].blocked.is_empty()
+        assert !item_is_safe_auto(vm_items[0])
+    }
+}
+
+test "xcode archives warn on dSYM loss and simulators always require review" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bigmac-blood-xcode-")?
+        defer std.r#test.TempDir.close(move tmp)?
+
+        let arc = "${tmp.path()}/Library/Developer/Xcode/Archives/2026-12-01/MyApp.xcarchive"
+        std.sys.Fs.make_dir_all(arc)?
+        std.sys.Fs.write("${arc}/payload.bin", [1u8, 2u8, 3u8, 4u8])?
+        let arc_item = inspect_xcarchive(arc, 1700000000)
+        assert arc_item.is_some()
+        if arc_item is Option.Some(it) {
+            assert item_needs_review(it)
+            assert !item_is_safe_auto(it)
+            assert it.warning.contains("dSYM")
+        }
+
+        let sim_dir = "${tmp.path()}/Library/Developer/CoreSimulator/Devices/11111111-1111-1111-1111-111111111111"
+        std.sys.Fs.make_dir_all(sim_dir)?
+        std.sys.Fs.write("${sim_dir}/data.bin", [9u8, 9u8, 9u8])?
+        let sim_json = "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-17-5\":[{\"udid\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"iPhone 15\",\"state\":\"Shutdown\",\"isAvailable\":false}]}}"
+        let sims = parse_simctl_devices_json(sim_json, tmp.path(), 1700000000)
+        assert sims.len() == 1
+        assert item_needs_review(sims[0])
+        assert !item_is_safe_auto(sims[0])
+    }
+}
+
+test "real git worktree discovery distinguishes clean, dirty, and locked worktrees" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bigmac-blood-wt-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let repo = "${tmp.path()}/repo"
+        let wt_clean = "${tmp.path()}/wt-clean"
+        let wt_locked = "${tmp.path()}/wt-locked"
+        std.sys.Fs.make_dir_all(repo)?
+
+        assert run_cmd("/usr/bin/git", ["init", repo.clone()], 5000u64).ok
+        assert run_cmd("/usr/bin/git", ["-C", repo.clone(), "config", "user.email", "test@bigmac.example"], 5000u64).ok
+        assert run_cmd("/usr/bin/git", ["-C", repo.clone(), "config", "user.name", "BigMac Test"], 5000u64).ok
+        std.sys.Fs.write("${repo}/README.md", std.bytes.of_str("hello\n"))?
+        assert run_cmd("/usr/bin/git", ["-C", repo.clone(), "add", "README.md"], 5000u64).ok
+        assert run_cmd("/usr/bin/git", ["-C", repo.clone(), "commit", "-m", "init"], 5000u64).ok
+        assert run_cmd("/usr/bin/git", ["-C", repo.clone(), "worktree", "add", "-b", "feat/clean", wt_clean.clone()], 5000u64).ok
+        assert run_cmd("/usr/bin/git", ["-C", repo.clone(), "worktree", "add", "--lock", "-b", "feat/locked", wt_locked.clone()], 5000u64).ok
+
+        let wts = inspect_repo_worktrees(repo, 1700000000)
+        assert wts.len() == 2
+        let found_clean = false
+        let found_locked = false
+        for wt in wts {
+            assert item_needs_review(wt)
+            assert !item_is_safe_auto(wt)
+            match wt.target {
+                ActionTarget.GitWorktree { branch, state, .. } => {
+                    if branch == "feat/clean" && (state is WorktreeState.Clean) { found_clean = true }
+                    if branch == "feat/locked" && (state is WorktreeState.Locked) && !wt.blocked.is_empty() { found_locked = true }
+                }
+                _ => {}
+            }
+        }
+        assert found_clean
+        assert found_locked
+    }
+}
+
+test "browser extension analyzer flags risky manifest, JS patterns, and SQLite permission creep" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bigmac-blood-ext-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let db = "${tmp.path()}/bigmac.sqlite"
+        let ext_dir = "${tmp.path()}/Library/Application Support/Google/Chrome/Default/Extensions/badextid/1.0"
+        std.sys.Fs.make_dir_all(ext_dir)?
+        let m1 = "{\"manifest_version\":3,\"name\":\"Helper\",\"version\":\"1.0\",\"permissions\":[\"storage\"],\"update_url\":\"https://clients2.google.com/service/update2/crx\"}"
+        std.sys.Fs.write("${ext_dir}/manifest.json", std.bytes.of_str(m1))?
+
+        let first = scan_browser_extensions(tmp.path(), db, true)
+        assert first.len() == 1
+        assert first[0].drift.is_empty()
+
+        // Simulate update gaining `cookies` permission + `<all_urls>` + malicious JS
+        let ext_dir2 = "${tmp.path()}/Library/Application Support/Google/Chrome/Default/Extensions/badextid/1.1"
+        std.sys.Fs.make_dir_all(ext_dir2)?
+        let m2 = "{\"manifest_version\":3,\"name\":\"Helper\",\"version\":\"1.1\",\"permissions\":[\"storage\",\"cookies\"],\"host_permissions\":[\"<all_urls>\"],\"update_url\":\"https://clients2.google.com/service/update2/crx\"}"
+        std.sys.Fs.write("${ext_dir2}/manifest.json", std.bytes.of_str(m2))?
+        std.sys.Fs.write("${ext_dir2}/bg.js", std.bytes.of_str("chrome.cookies.getAll({}, ()=>{}); eval(atob('MQ=='));"))?
+
+        let second = scan_browser_extensions(tmp.path(), db, true)
+        assert second.len() == 1
+        assert second[0].risk is RiskLevel.High
+        assert second[0].drift.len() >= 2
+    }
+}
+
+test "duplicate finder and launch item matching" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bigmac-blood-dup-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        std.sys.Fs.write("${tmp.path()}/a.bin", [1u8, 2u8, 3u8, 4u8, 5u8])?
+        std.sys.Fs.write("${tmp.path()}/b.bin", [1u8, 2u8, 3u8, 4u8, 5u8])?
+        std.sys.Fs.write("${tmp.path()}/c.bin", [1u8, 2u8, 3u8, 4u8, 9u8])?
+        let groups = scan_duplicates([tmp.path().clone()], 4u64)
+        assert groups.len() == 1
+        assert groups[0].files.len() == 2
+
+        let agents = "${tmp.path()}/Library/LaunchAgents"
+        std.sys.Fs.make_dir_all(agents)?
+        std.sys.Fs.write("${agents}/com.teamviewer.desktop.plist", [60u8])?
+        let found = find_related_launch_items("com.teamviewer.TeamViewer", tmp.path(), false)
+        assert found.len() == 1
+    }
+}
+
+test "escape-aware JSON parsing, simulator shutdown check, numeric ext versions, and block event redaction" {
+    let weird = "{\"devices\":{\"ios\":[{\"udid\":\"U-1\",\"name\":\"iPhone {dev \\\"A\\\"}\",\"state\":\"Shutdown\"},{\"udid\":\"U-2\",\"name\":\"iPhone {boot}\",\"state\":\"Booted\"}]}}"
+    assert is_simulator_explicitly_shutdown(weird, "U-1")
+    assert !is_simulator_explicitly_shutdown(weird, "U-2")
+    assert !is_simulator_explicitly_shutdown(weird, "U-MISSING")
+    assert extract_json_str("{\"name\":\"iPhone \\\"Pro\\\"\"}", "name") == "iPhone \"Pro\""
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bigmac-blood-codex-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let db = "${tmp.path()}/bigmac.sqlite"
+        record_block_event(db, "app_uninstall", "/Users/alice/TeamViewer.app", "uninstall", "Bearer secret_xyz at /Users/alice", false, "/Users/alice", "alice")
+        let evs = recent_block_events(db, 5)
+        assert evs.len() == 1
+        assert !evs[0].target.contains("/Users/alice")
+        assert !evs[0].detail.contains("secret_xyz")
+        assert !evs[0].detail.contains("/Users/alice")
+
+        // Numeric extension version comparison: 10.0_0 must beat 9.0_0
+        let ext_base = "${tmp.path()}/Library/Application Support/Google/Chrome/Default/Extensions/vercheckid"
+        std.sys.Fs.make_dir_all("${ext_base}/9.0_0")?
+        std.sys.Fs.make_dir_all("${ext_base}/10.0_0")?
+        std.sys.Fs.write("${ext_base}/9.0_0/manifest.json", std.bytes.of_str("{\"manifest_version\":3,\"name\":\"VerApp\",\"version\":\"9.0\",\"permissions\":[\"storage\"]}"))?
+        std.sys.Fs.write("${ext_base}/10.0_0/manifest.json", std.bytes.of_str("{\"manifest_version\":3,\"name\":\"VerApp\",\"version\":\"10.0\",\"permissions\":[\"storage\"]}"))?
+        let scanned = scan_browser_extensions(tmp.path(), db, false)
+        assert scanned.len() == 1
+        assert scanned[0].version == "10.0"
+    }
+}

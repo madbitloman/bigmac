@@ -1,0 +1,184 @@
+{
+  "version": 1,
+  "rate": "60/1",
+  "size": [1920, 1080],
+  "optical_glow": {
+    "strength": 0.34,
+    "radius": 52,
+    "threshold": 0.85,
+    "knee": 0.25,
+    "tint": [1.0, 0.28, 0.34]
+  },
+  "media": {
+    "bg_obsidian": "assets/exr/bg_obsidian.exr",
+    "burger_center": "assets/exr/burger_center.exr",
+    "burger_left": "assets/exr/burger_left.exr",
+    "purge_scene": "assets/exr/blood_purge_scene.exr",
+    "hud_beat1": "assets/exr/overlay_beat1.exr",
+    "hud_beat2": "assets/exr/overlay_beat2.exr",
+    "hud_beat3": "assets/exr/overlay_beat3.exr",
+    "soundtrack": "assets/blood_burger_audio.wav"
+  },
+  "markers": {
+    "beat1_intro": 0,
+    "beat2_purge": 192,
+    "beat3_sterile": 432
+  },
+  "clips": [
+    {
+      "id": "b1_bg",
+      "track": 0,
+      "src": "bg_obsidian",
+      "at": 0,
+      "in": 0,
+      "duration": 192
+    },
+    {
+      "id": "b1_burger",
+      "track": 1,
+      "src": "burger_center",
+      "at": 0,
+      "in": 0,
+      "duration": 192,
+      "transform": {
+        "opacity": [
+          { "at": 0, "value": 0.0, "ease": "smooth" },
+          { "at": 24, "value": 1.0 },
+          { "at": 176, "value": 1.0, "ease": "smooth" },
+          { "at": 192, "value": 0.0 }
+        ]
+      },
+      "effects": [
+        {
+          "type": "grade",
+          "stops": [
+            { "at": 0, "value": -0.35, "ease": "smooth" },
+            { "at": 24, "value": 0.22, "ease": "smooth" },
+            { "at": 78, "value": 0.02, "ease": "smooth" },
+            { "at": 138, "value": 0.35, "ease": "smooth" },
+            { "at": 192, "value": 0.85 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b1_hud",
+      "track": 2,
+      "src": "hud_beat1",
+      "at": 0,
+      "in": 0,
+      "duration": 192,
+      "transform": {
+        "opacity": [
+          { "at": 0, "value": 0.0, "ease": "hold" },
+          { "at": 12, "value": 0.0, "ease": "smooth" },
+          { "at": 36, "value": 1.0 },
+          { "at": 174, "value": 1.0, "ease": "smooth" },
+          { "at": 192, "value": 0.0 }
+        ]
+      }
+    },
+    {
+      "id": "b2_purge",
+      "track": 0,
+      "src": "purge_scene",
+      "at": 192,
+      "in": 0,
+      "duration": 240,
+      "transform": {
+        "opacity": [
+          { "at": 0, "value": 0.0, "ease": "smooth" },
+          { "at": 8, "value": 1.0 },
+          { "at": 226, "value": 1.0, "ease": "smooth" },
+          { "at": 240, "value": 0.0 }
+        ]
+      },
+      "effects": [
+        {
+          "type": "grade",
+          "stops": [
+            { "at": 0, "value": 0.90, "ease": "bezier", "bezier": [0.16, 1, 0.3, 1] },
+            { "at": 18, "value": 0.10, "ease": "smooth" },
+            { "at": 100, "value": 0.34, "ease": "smooth" },
+            { "at": 165, "value": 0.08, "ease": "smooth" },
+            { "at": 210, "value": 0.38, "ease": "smooth" },
+            { "at": 240, "value": 0.0 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b2_hud",
+      "track": 2,
+      "src": "hud_beat2",
+      "at": 192,
+      "in": 0,
+      "duration": 240,
+      "transform": {
+        "opacity": [
+          { "at": 0, "value": 0.0, "ease": "hold" },
+          { "at": 14, "value": 0.0, "ease": "smooth" },
+          { "at": 30, "value": 1.0 },
+          { "at": 224, "value": 1.0, "ease": "smooth" },
+          { "at": 240, "value": 0.0 }
+        ]
+      }
+    },
+    {
+      "id": "b3_bg",
+      "track": 0,
+      "src": "bg_obsidian",
+      "at": 432,
+      "in": 0,
+      "duration": 168
+    },
+    {
+      "id": "b3_burger",
+      "track": 1,
+      "src": "burger_left",
+      "at": 432,
+      "in": 0,
+      "duration": 168,
+      "transform": {
+        "opacity": [
+          { "at": 0, "value": 0.0, "ease": "smooth" },
+          { "at": 18, "value": 1.0 },
+          { "at": 154, "value": 1.0, "ease": "smooth" },
+          { "at": 168, "value": 0.0 }
+        ]
+      },
+      "effects": [
+        { "type": "grade", "stops": 0.14 }
+      ]
+    },
+    {
+      "id": "b3_hud",
+      "track": 2,
+      "src": "hud_beat3",
+      "at": 432,
+      "in": 0,
+      "duration": 168,
+      "transform": {
+        "opacity": [
+          { "at": 0, "value": 0.0, "ease": "smooth" },
+          { "at": 22, "value": 1.0 },
+          { "at": 154, "value": 1.0, "ease": "smooth" },
+          { "at": 168, "value": 0.0 }
+        ]
+      }
+    },
+    {
+      "id": "audio_master",
+      "track": 3,
+      "src": "soundtrack",
+      "at": 0,
+      "in": 0,
+      "duration": 600,
+      "video": false,
+      "audio": true,
+      "gain_db": -1.5,
+      "fade_in": 6,
+      "fade_out": 24
+    }
+  ]
+}

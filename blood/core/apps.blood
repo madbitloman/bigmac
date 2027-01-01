@@ -1,0 +1,352 @@
+namespace core
+
+// MARK: - Installed Apps Scanner & Root-Aware Reversible Uninstaller
+
+pub struct AppEntry {
+    path: str,
+    name: str,
+    bundle_id: str,
+    version: str,
+    size_bytes: u64,
+    last_used_s: i64,
+    is_apple: bool,
+    needs_admin: bool,
+    leftovers: Vec<str>,
+    leftover_bytes: u64,
+    launch_items: Vec<str>,
+}
+
+pub fn app_is_unused(app: AppEntry, now_s: i64, threshold_days: i64) -> bool {
+    if app.last_used_s <= 0 { return false }
+    let age_days = (now_s - app.last_used_s) / 86400
+    age_days >= threshold_days
+}
+
+pub struct UninstallOutcome {
+    removed_count: u64,
+    freed_bytes: u64,
+    used_admin: bool,
+    cancelled: bool,
+    error: str,
+}
+
+pub fn scan_apps(home: str) -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Process } {
+    let roots = ["/Applications", "${home}/Applications"]
+    let bundles: Vec<str> = []
+    let seen: Set<str> = Set.new()
+
+    for root in roots {
+        if !is_real_dir(root) { continue }
+        let kids = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => continue }
+        for k in kids {
+            if k.kind is std.sys.FileKind.Symlink { continue }
+            let p = std.path.join(root, k.name)
+            if k.name.ends_with(".app") && is_real_dir(p) {
+                if seen.insert(p.clone()) { bundles.push(move p) }
+            } else if k.kind is std.sys.FileKind.Dir && is_real_dir(p) {
+                // One level of vendor folders (e.g. /Applications/Utilities)
+                let sub = try { std.sys.Fs.list(p)? } catch { std.sys.IoError { .. } => continue }
+                for sk in sub {
+                    if sk.kind is std.sys.FileKind.Symlink { continue }
+                    let sp = std.path.join(p, sk.name)
+                    if sk.name.ends_with(".app") && is_real_dir(sp) {
+                        if seen.insert(sp.clone()) { bundles.push(move sp) }
+                    }
+                }
+            }
+        }
+    }
+
+    let uid_res = run_cmd("/usr/bin/id", ["-u"], 3000u64)
+    let my_uid = uid_res.stdout.trim()
+    let out: Vec<AppEntry> = []
+    for b in bundles {
+        out.push(inspect_app_bundle(b, home, my_uid))
+    }
+    out.sort_by(|a, b| {
+        if a.size_bytes > b.size_bytes {
+            std.Ordering.Less
+        } else if a.size_bytes < b.size_bytes {
+            std.Ordering.Greater
+        } else {
+            std.Ordering.Equal
+        }
+    })
+    out
+}
+
+priv fn inspect_app_bundle(path: str, home: str, my_uid: str) -> AppEntry needs { std.sys.Fs, std.sys.Process } {
+    let plist = "${path}/Contents/Info.plist"
+    let base_name = basename(path)
+    let default_name = if base_name.ends_with(".app") {
+        let s: view str = base_name[0..(base_name.len() - 4)]
+        s.to_owned()
+    } else {
+        base_name.clone()
+    }
+    let name = default_name.clone()
+    let bundle_id = ""
+    let version = ""
+    if path_exists(plist) {
+        let pl = run_cmd("/usr/bin/plutil", ["-convert", "json", "-o", "-", plist], 3000u64)
+        if pl.ok {
+            let n = extract_json_str(pl.stdout, "CFBundleName")
+            if !n.is_empty() { name = n }
+            bundle_id = extract_json_str(pl.stdout, "CFBundleIdentifier")
+            version = extract_json_str(pl.stdout, "CFBundleShortVersionString")
+        }
+    }
+    let is_apple = bundle_id.starts_with("com.apple.")
+    let m = size_and_mtime(path, 20000u64)
+    let needs_admin = check_needs_admin(path, my_uid)
+    let leftovers = find_app_leftovers(bundle_id, default_name, home)
+    let leftover_bytes: u64 = 0
+    for lf in leftovers {
+        leftover_bytes = leftover_bytes + size_and_mtime(lf, 5000u64).bytes
+    }
+    let launch_items = find_related_launch_items(bundle_id, home, true)
+
+    AppEntry {
+        path: path.clone(),
+        name: name,
+        bundle_id: bundle_id,
+        version: version,
+        size_bytes: m.bytes,
+        last_used_s: m.latest_mtime_s,
+        is_apple: is_apple,
+        needs_admin: needs_admin,
+        leftovers: leftovers,
+        leftover_bytes: leftover_bytes,
+        launch_items: launch_items,
+    }
+}
+
+pub fn check_needs_admin(path: str, my_uid: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    if my_uid.is_empty() { return false }
+    let st = run_cmd("/usr/bin/stat", ["-f", "%u", path.clone()], 3000u64)
+    if !st.ok { return true }
+    let owner = st.stdout.trim()
+    owner != my_uid
+}
+
+pub fn find_app_leftovers(bundle_id: str, app_name: str, home: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if bundle_id.starts_with("com.apple.") { return out }
+    let lib = "${home}/Library"
+    let rels: Vec<str> = []
+    if !app_name.is_empty() && !app_name.contains("/") && app_name != "." && app_name != ".." {
+        rels.push("Application Support/${app_name}")
+        rels.push("Logs/${app_name}")
+    }
+    if is_safe_bundle_id(bundle_id) {
+        rels.push("Application Support/${bundle_id}")
+        rels.push("Caches/${bundle_id}")
+        rels.push("Preferences/${bundle_id}.plist")
+        rels.push("Containers/${bundle_id}")
+        rels.push("Saved Application State/${bundle_id}.savedState")
+        rels.push("HTTPStorages/${bundle_id}")
+        rels.push("WebKit/${bundle_id}")
+    }
+    for r in rels {
+        let full = "${lib}/${r}"
+        if path_exists(full) && parent_is_real(full) {
+            out.push(move full)
+        }
+    }
+    out
+}
+
+pub fn find_related_launch_items(bundle_id: str, home: str, include_system: bool) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if !is_safe_bundle_id(bundle_id) || bundle_id.starts_with("com.apple.") { return out }
+    let lower = to_lower_ascii(bundle_id)
+    let parts = lower.split(".")
+    let vendor_prefix = if parts.len() >= 2 && parts[1].len() >= 4 {
+        let vp = "${parts[0]}.${parts[1]}"
+        if vp == "com.google" || vp == "com.microsoft" || vp == "com.adobe" || vp == "org.mozilla" || vp == "com.github" {
+            ""
+        } else {
+            "${vp}."
+        }
+    } else {
+        ""
+    }
+    let dirs: Vec<str> = ["${home}/Library/LaunchAgents"]
+    if include_system {
+        dirs.push("/Library/LaunchAgents")
+        dirs.push("/Library/LaunchDaemons")
+        dirs.push("/Library/PrivilegedHelperTools")
+    }
+    for d in dirs {
+        if !is_real_dir(d) { continue }
+        let entries = try { std.sys.Fs.list(d)? } catch { std.sys.IoError { .. } => continue }
+        for e in entries {
+            let n = to_lower_ascii(e.name)
+            let exact = n == lower || n == "${lower}.plist" || n.starts_with("${lower}.")
+            let vendor = !vendor_prefix.is_empty() && n.starts_with(vendor_prefix)
+            if exact || vendor {
+                out.push(std.path.join(d, e.name))
+            }
+        }
+    }
+    out
+}
+
+/// Safely uninstalls an app (including root-owned `.app` bundles like TeamViewer).
+/// Quits running instances, optionally boots out vendor launch items, tries `~/.Trash` first,
+/// and falls back to an inode-verified root staging move into `~/.Trash` via one admin prompt.
+pub fn uninstall_app(
+    app: AppEntry,
+    include_leftovers: bool,
+    include_launch_items: bool,
+    db_path: str,
+    home: str,
+    user: str,
+) -> UninstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if app.is_apple || is_protected(app.path, home) {
+        let msg = "Refused: ${app.name} is a protected system application."
+        log_event(db_path, "WARN", "Apps", msg, app.path, home, user)
+        record_block_event(db_path, "app_uninstall", app.name, "uninstall", msg, false, home, user)
+        return UninstallOutcome { removed_count: 0, freed_bytes: 0, used_admin: false, cancelled: false, error: msg }
+    }
+
+    // 1. Politely quit running app if bundle ID is known.
+    if !app.bundle_id.is_empty() {
+        let _ = run_cmd("/usr/bin/osascript", ["-e", "tell application id \"${applescript_escape(app.bundle_id)}\" to quit"], 5000u64)
+    }
+
+    // 2. Collect targets.
+    let targets: Vec<(str, u64)> = [(app.path.clone(), app.size_bytes)]
+    if include_leftovers {
+        for lf in app.leftovers { targets.push((lf.clone(), 0u64)) }
+    }
+    let sys_plists: Vec<str> = []
+    if include_launch_items {
+        let uid = run_cmd("/usr/bin/id", ["-u"], 3000u64).stdout.trim()
+        for li in app.launch_items {
+            if li.ends_with(".plist") {
+                if li.starts_with(home) {
+                    let _ = run_cmd("/bin/launchctl", ["bootout", "gui/${uid}", li.clone()], 5000u64)
+                } else {
+                    sys_plists.push(li.clone())
+                }
+            }
+            targets.push((li.clone(), 0u64))
+        }
+    }
+
+    // 3. Try unprivileged reversible move to Trash first; collect failures for admin fallback.
+    let removed: u64 = 0
+    let freed: u64 = 0
+    let as_root: Vec<(str, u64)> = []
+    let uid = run_cmd("/usr/bin/id", ["-u"], 3000u64).stdout.trim()
+    for t in targets {
+        if is_protected(t.0, home) || !parent_is_real(t.0) { continue }
+        if check_needs_admin(t.0, uid) {
+            as_root.push((t.0.clone(), t.1))
+            continue
+        }
+        let err = move_to_trash(t.0, home)
+        if err.is_empty() {
+            removed = removed + 1
+            freed = freed + t.1
+        } else {
+            as_root.push((t.0.clone(), t.1))
+        }
+    }
+
+    // 4. Root-owned fallback: single admin prompt moving targets into an inode-verified 0700 stage -> ~/.Trash.
+    let used_admin = false
+    let cancelled = false
+    let err_out = ""
+    if !as_root.is_empty() || !sys_plists.is_empty() {
+        used_admin = true
+        let stamp = now_seconds()
+        let stage = "/private/var/tmp/BigMac-removal-${stamp}"
+        let cmds: Vec<str> = ["D=${shell_quote(stage)}; /bin/mkdir -m 700 -- \"$$D\" || exit 1"]
+        for pl in sys_plists {
+            cmds.push("/bin/launchctl bootout system ${shell_quote(pl)} 2>/dev/null")
+        }
+        let idx: u64 = 1
+        for rt in as_root {
+            let parent = dirname(rt.0)
+            let name = basename(rt.0)
+            let st = run_cmd("/usr/bin/stat", ["-f", "%d:%i", parent.clone()], 3000u64)
+            if !st.ok { continue }
+            let dev_ino = st.stdout.trim()
+            cmds.push("( cd -P -- ${shell_quote(parent)} && [ \"$$(/usr/bin/stat -f %d:%i .)\" = ${shell_quote(dev_ino)} ] && /bin/mv -n -- ${shell_quote("./${name}")} \"$$D/\"${shell_quote("${idx} ${name}")} )")
+            idx = idx + 1
+        }
+        cmds.push("/usr/sbin/chown -h ${uid} \"$$D\"")
+        let joined = std.text.join(cmds, "; ")
+        let script = "do shell script \"${applescript_escape("${joined}; true")}\" with administrator privileges"
+        let res = run_cmd("/usr/bin/osascript", ["-e", script], 180000u64)
+        if !res.ok {
+            if res.stderr.contains("-128") || res.stderr.contains("User canceled") {
+                cancelled = true
+                err_out = "Administrator password prompt was cancelled."
+            } else {
+                err_out = res.stderr.trim()
+            }
+        }
+        if path_exists(stage) {
+            let _ = move_to_trash(stage, home)
+        }
+        for rt in as_root {
+            if !path_exists(rt.0) {
+                removed = removed + 1
+                freed = freed + rt.1
+            } else if err_out.is_empty() {
+                err_out = "Could not move ${basename(rt.0)} (check Privacy & Security -> App Management)."
+            }
+        }
+    }
+
+    if !err_out.is_empty() {
+        log_event(db_path, "ERROR", "Apps", "Failed to uninstall ${app.name}: ${err_out}", app.path, home, user)
+        record_block_event(db_path, "app_uninstall", app.name, "uninstall", err_out, false, home, user)
+    } else {
+        let d = "Moved ${removed} item(s) (${format_bytes(freed)}) to Trash"
+        record_block_event(db_path, "app_uninstall", app.name, "uninstall", d, true, home, user)
+    }
+
+    UninstallOutcome {
+        removed_count: removed,
+        freed_bytes: freed,
+        used_admin: used_admin,
+        cancelled: cancelled,
+        error: err_out,
+    }
+}
+
+pub fn is_safe_bundle_id(id: str) -> bool {
+    if id.is_empty() || !id.contains(".") || id.contains("/") || id.contains("..") {
+        return false
+    }
+    let i: u64 = 0
+    while i < id.len() {
+        let b = id.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 45u8 || b == 46u8 || b == 95u8
+        if !ok { return false }
+        i = i + 1
+    }
+    true
+}
+
+pub fn to_lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    out.to_str() ?? s.clone()
+}

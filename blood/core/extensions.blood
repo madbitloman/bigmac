@@ -1,0 +1,560 @@
+namespace core
+
+// MARK: - Multi-Browser Extension Security Analyzer & SQLite Drift Tracker
+
+pub struct ExtensionIssue {
+    code: str,
+    title: str,
+    severity: RiskLevel,
+    remediation: str,
+}
+
+pub struct ExtensionEntry {
+    id: str,
+    ext_id: str,
+    browser: str,
+    profile: str,
+    name: str,
+    version: str,
+    manifest_version: i64,
+    enabled: bool,
+    source: str,
+    path: str,
+    permissions: Vec<str>,
+    hosts: Vec<str>,
+    issues: Vec<ExtensionIssue>,
+    drift: Vec<str>,
+    risk: RiskLevel,
+    content_hash: str,
+    reviewed: bool,
+}
+
+pub fn scan_browser_extensions(home: str, db_path: str, record_history: bool = true) -> Vec<ExtensionEntry> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let items: Vec<ExtensionEntry> = []
+    let support = "${home}/Library/Application Support"
+
+    // 1. Chromium-family browsers (Store + unpacked developer-mode)
+    let chromium: Vec<(str, str)> = [
+        ("Chrome", "Google/Chrome"),
+        ("Chrome Canary", "Google/Chrome Canary"),
+        ("Brave", "BraveSoftware/Brave-Browser"),
+        ("Edge", "Microsoft Edge"),
+        ("Arc", "Arc/User Data"),
+        ("Vivaldi", "Vivaldi"),
+        ("Opera", "com.operasoftware.Opera"),
+        ("Chromium", "Chromium"),
+    ]
+    for pair in chromium {
+        let root = "${support}/${pair.1}"
+        if !is_real_dir(root) { continue }
+        let entries = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => continue }
+        for e in entries {
+            if !(e.kind is std.sys.FileKind.Dir) { continue }
+            let is_prof = e.name == "Default" || e.name.starts_with("Profile ")
+            if !is_prof { continue }
+            let prof_dir = std.path.join(root, e.name)
+            let ext_root = "${prof_dir}/Extensions"
+            if !is_real_dir(ext_root) { continue }
+            let ext_dirs = try { std.sys.Fs.list(ext_root)? } catch { std.sys.IoError { .. } => continue }
+            for ed in ext_dirs {
+                if ed.name == "Temp" || !(ed.kind is std.sys.FileKind.Dir) { continue }
+                let ext_path = std.path.join(ext_root, ed.name)
+                let vers = try { std.sys.Fs.list(ext_path)? } catch { std.sys.IoError { .. } => continue }
+                if vers.is_empty() { continue }
+                // Pick the latest version directory numerically (so 10.0_0 > 9.0_0).
+                let latest = vers[0].name.clone()
+                for vd in vers {
+                    if compare_version_str(vd.name, latest) > 0 { latest = vd.name.clone() }
+                }
+                let ver_dir = std.path.join(ext_path, latest)
+                let manifest_path = "${ver_dir}/manifest.json"
+                if !path_exists(manifest_path) { continue }
+                if parse_chromium_extension(manifest_path, ed.name, pair.0, e.name, ver_dir, false) is Option.Some(rec) {
+                    items.push(move rec)
+                }
+            }
+        }
+    }
+
+    // 2. Firefox & Gecko-family (`extensions.json`)
+    let gecko: Vec<(str, str)> = [
+        ("Firefox", "Firefox/Profiles"),
+        ("Zen", "zen/Profiles"),
+        ("LibreWolf", "LibreWolf/Profiles"),
+        ("Floorp", "Floorp/Profiles"),
+    ]
+    for pair in gecko {
+        let root = "${support}/${pair.1}"
+        if !is_real_dir(root) { continue }
+        let profs = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => continue }
+        for pr in profs {
+            let ext_json = "${root}/${pr.name}/extensions.json"
+            if !path_exists(ext_json) { continue }
+            let parsed = parse_firefox_extensions_json(ext_json, pair.0, pr.name)
+            for p in move parsed { items.push(move p) }
+        }
+    }
+
+    // 3. Safari web extensions via `pluginkit`
+    let pk = run_cmd("/usr/bin/pluginkit", ["-m", "-v", "-p", "com.apple.Safari.web-extension"], 5000u64)
+    if pk.ok {
+        for raw in pk.stdout.lines() {
+            let line = raw.trim()
+            if line.is_empty() { continue }
+            let enabled = line.starts_with("+")
+            let cols = line.split("\t")
+            if cols.len() < 2 { continue }
+            let first = cols[0].replace("+", "").replace("-", "").trim()
+            let bid = first.split("(")[0].trim()
+            if bid.is_empty() || bid.starts_with("com.apple.") { continue }
+            let path = cols[cols.len() - 1].trim()
+            let res_manifest = "${path}/Contents/Resources/manifest.json"
+            if path_exists(res_manifest) {
+                if parse_chromium_extension(res_manifest, bid, "Safari", "Default", "${path}/Contents/Resources", false) is Option.Some(rec) {
+                    rec.enabled = enabled
+                    rec.source = "Safari App Extension"
+                    items.push(move rec)
+                }
+            }
+        }
+    }
+
+    // 4. Cross-scan drift detection via local SQLite (`extension_snapshots`) + content-hash review status
+    let prev_snaps = latest_extension_snapshots(db_path)
+    let has_baseline = prev_snaps.len() > 0
+    let reviews = all_review_decisions(db_path, "browser_extension")
+    let rev_map: Map<str, str> = Map.new()
+    for r in reviews {
+        if r.decision == "reviewed" {
+            rev_map.insert(r.item_id.clone(), r.content_hash.clone())
+        }
+    }
+
+    let now = now_seconds()
+    let fresh_snaps: Vec<ExtSnapshotRow> = []
+    let out: Vec<ExtensionEntry> = []
+    for ext in move items {
+        let key = "${ext.browser}|${ext.profile}|${ext.ext_id}"
+        if has_baseline {
+            if prev_snaps.lookup(key) is Option.Some(prev) {
+                if prev.version != ext.version {
+                    ext.drift.push("Updated v${prev.version} -> v${ext.version}")
+                }
+                let prev_perms: Set<str> = Set.new()
+                for pp in prev.permissions_csv.split(",") {
+                    if !pp.is_empty() { prev_perms.insert(pp.clone()) }
+                }
+                let added: Vec<str> = []
+                for p in ext.permissions {
+                    if !prev_perms.contains(p) { added.push(p.clone()) }
+                }
+                if !added.is_empty() {
+                    let added_csv = std.text.join(added, ", ")
+                    ext.drift.push("Permission creep: added ${added_csv}")
+                    let has_crit = added_csv.contains("cookies") || added_csv.contains("debugger") || added_csv.contains("proxy") || added_csv.contains("nativeMessaging")
+                    let creep_sev = if has_crit { RiskLevel.High } else { RiskLevel.Medium }
+                    ext.issues.push(ExtensionIssue {
+                        code: "drift.permission_creep",
+                        title: "Permission creep: gained ${added_csv} since previous scan",
+                        severity: creep_sev,
+                        remediation: "Verify the extension update changelog; sudden sensitive permissions are a common takeover indicator.",
+                    })
+                    ext.risk = risk_max(ext.risk, creep_sev)
+                }
+            } else {
+                ext.drift.push("New extension since last scan")
+            }
+        }
+        if rev_map.lookup(ext.id) is Option.Some(h) {
+            if h == ext.content_hash {
+                ext.reviewed = true
+            }
+        }
+        fresh_snaps.push(ExtSnapshotRow {
+            scanned_at: now,
+            ext_id: ext.ext_id.clone(),
+            browser: ext.browser.clone(),
+            profile: ext.profile.clone(),
+            name: ext.name.clone(),
+            version: ext.version.clone(),
+            enabled: ext.enabled,
+            permissions_csv: std.text.join(ext.permissions, ","),
+            hosts_csv: std.text.join(ext.hosts, ","),
+            risk_rank: risk_rank(ext.risk),
+            content_hash: ext.content_hash.clone(),
+        })
+        out.push(move ext)
+    }
+
+    if record_history && !fresh_snaps.is_empty() {
+        record_extension_snapshots(db_path, fresh_snaps)
+    }
+
+    out.sort_by(|a, b| {
+        let ra = if a.reviewed { 0 } else { risk_rank(a.risk) }
+        let rb = if b.reviewed { 0 } else { risk_rank(b.risk) }
+        if ra > rb {
+            std.Ordering.Less
+        } else if ra < rb {
+            std.Ordering.Greater
+        } else {
+            std.Ordering.Equal
+        }
+    })
+    out
+}
+
+pub fn parse_chromium_extension(
+    manifest_path: str,
+    ext_id: str,
+    browser: str,
+    profile: str,
+    dir: str,
+    unpacked: bool,
+) -> Option<ExtensionEntry> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(manifest_path)? } catch { _ => return Option.None }
+    let name = extract_json_str(text, "name")
+    if name.is_empty() || name.starts_with("__MSG_") {
+        name = ext_id.clone()
+    }
+    let version = extract_json_str(text, "version")
+    if version.is_empty() { version = "?" }
+    let mv: i64 = if text.contains("\"manifest_version\": 3") || text.contains("\"manifest_version\":3") { 3 } else { 2 }
+    let update_url = extract_json_str(text, "update_url")
+    let trusted_store = update_url.contains("clients2.google.com")
+        || update_url.contains("edge.microsoft.com")
+        || update_url.contains("autoupdate.opera.com")
+    let sideloaded = unpacked || update_url.is_empty() || !trusted_store
+
+    let perms = extract_known_permissions(text)
+    let hosts = extract_broad_hosts(text)
+    let broad = !hosts.is_empty()
+
+    let issues: Vec<ExtensionIssue> = []
+    let sev = RiskLevel.None
+
+    // Common-issues ruleset
+    if ext_id == "eppiocemhmnlbhjplcgkofciiegomcon" || ext_id == "bmnlcjabgnpnenekpadlanbbkooimhnj" {
+        issues.push(ExtensionIssue {
+            code: "advisory.known_risky",
+            title: "Known privacy/telemetry advisory for extension ID ${ext_id}",
+            severity: RiskLevel.High,
+            remediation: "Review whether this extension is necessary; consider removing.",
+        })
+        sev = risk_max(sev, RiskLevel.High)
+    }
+    if mv < 3 && browser != "Firefox" && browser != "Safari" {
+        issues.push(ExtensionIssue {
+            code: "manifest.mv2_deprecated",
+            title: "Deprecated Manifest V2 extension in Chromium",
+            severity: RiskLevel.Low,
+            remediation: "Look for an actively maintained Manifest V3 alternative.",
+        })
+        sev = risk_max(sev, RiskLevel.Low)
+    }
+    if broad {
+        issues.push(ExtensionIssue {
+            code: "perm.all_sites",
+            title: "Can read and modify data on all websites",
+            severity: RiskLevel.Low,
+            remediation: "Restrict Site Access to 'On click' in the browser's extension settings.",
+        })
+        sev = risk_max(sev, RiskLevel.Low)
+    }
+    if broad && perms.contains("cookies") {
+        issues.push(ExtensionIssue {
+            code: "combo.session_hijack",
+            title: "Combines all-sites access with cookies API (session hijacking capability)",
+            severity: RiskLevel.High,
+            remediation: "Remove unless this is a deeply trusted tool; rotate sessions if unexpected.",
+        })
+        sev = risk_max(sev, RiskLevel.High)
+    }
+    if broad && perms.contains("debugger") {
+        issues.push(ExtensionIssue {
+            code: "combo.debugger_all_sites",
+            title: "Combines all-sites access with DevTools debugger API",
+            severity: RiskLevel.High,
+            remediation: "Remove unless actively used for browser automation/debugging.",
+        })
+        sev = risk_max(sev, RiskLevel.High)
+    }
+    if perms.contains("nativeMessaging") && browser != "Safari" {
+        let nm_sev = if broad { RiskLevel.High } else { RiskLevel.Medium }
+        issues.push(ExtensionIssue {
+            code: "perm.native_messaging",
+            title: "Bridges browser directly to local OS executables (nativeMessaging)",
+            severity: nm_sev,
+            remediation: "Audit matching NativeMessagingHosts manifests to verify target binaries.",
+        })
+        sev = risk_max(sev, nm_sev)
+    }
+    if perms.contains("management") {
+        issues.push(ExtensionIssue {
+            code: "perm.management",
+            title: "Can disable or alter other browser extensions (management)",
+            severity: RiskLevel.Medium,
+            remediation: "Keep only for dedicated extension managers.",
+        })
+        sev = risk_max(sev, RiskLevel.Medium)
+    }
+    if broad && perms.contains("clipboardRead") {
+        issues.push(ExtensionIssue {
+            code: "combo.clipboard_all_sites",
+            title: "Combines all-sites access with clipboardRead",
+            severity: RiskLevel.Medium,
+            remediation: "Restrict site access to prevent silent clipboard snooping.",
+        })
+        sev = risk_max(sev, RiskLevel.Medium)
+    }
+    if text.contains("unsafe-eval") {
+        issues.push(ExtensionIssue {
+            code: "manifest.csp_eval",
+            title: "Relaxed Content Security Policy permits unsafe-eval",
+            severity: RiskLevel.Medium,
+            remediation: "Avoid extensions that dynamically evaluate strings as JS.",
+        })
+        sev = risk_max(sev, RiskLevel.Medium)
+    }
+    if unpacked {
+        let u_sev = if broad { RiskLevel.High } else { RiskLevel.Medium }
+        issues.push(ExtensionIssue {
+            code: "source.unpacked",
+            title: "Loaded unpacked in Developer mode outside web store",
+            severity: u_sev,
+            remediation: "Keep only extensions you intentionally built or verified.",
+        })
+        sev = risk_max(sev, u_sev)
+    } else if sideloaded && browser != "Safari" {
+        let s_sev = if broad { RiskLevel.Medium } else { RiskLevel.Low }
+        issues.push(ExtensionIssue {
+            code: "source.sideloaded",
+            title: "Not installed from an official browser web store",
+            severity: s_sev,
+            remediation: "Verify publisher and update URL.",
+        })
+        sev = risk_max(sev, s_sev)
+    }
+
+    // Bounded static JS inspection on common entrypoint files
+    let js_res = scan_extension_scripts_dir(dir)
+    for hit in move js_res.issues {
+        sev = risk_max(sev, hit.severity)
+        issues.push(move hit)
+    }
+
+    // Bind content_hash to manifest text + scanned script hash + normalized issue codes so ANY change invalidates review!
+    let issue_codes: Vec<str> = []
+    for iss in issues { issue_codes.push("${iss.code}:${iss.title}") }
+    issue_codes.sort()
+    let hash_input = "${ext_id}|${version}|${content_hash_hex(text)}|${js_res.script_hash}|${std.text.join(issue_codes, ",")}"
+    Option.Some(ExtensionEntry {
+        id: "browser:${browser}:${profile}:${ext_id}",
+        ext_id: ext_id.clone(),
+        browser: browser.clone(),
+        profile: profile.clone(),
+        name: name,
+        version: version,
+        manifest_version: mv,
+        enabled: true,
+        source: if unpacked { "Unpacked (Developer mode)" } else if sideloaded { "Sideloaded" } else { "Web Store" },
+        path: dir.clone(),
+        permissions: perms,
+        hosts: hosts,
+        issues: issues,
+        drift: [],
+        risk: sev,
+        content_hash: content_hash_hex(hash_input),
+        reviewed: false,
+    })
+}
+
+priv fn parse_firefox_extensions_json(path: str, browser: str, profile: str) -> Vec<ExtensionEntry> needs { std.sys.Fs } {
+    let out: Vec<ExtensionEntry> = []
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return out }
+    for block in text.split("\"id\":") {
+        if !block.contains("\"type\":\"extension\"") { continue }
+        if block.contains("\"app-builtin\"") || block.contains("\"app-system-defaults\"") { continue }
+        let q1 = try { block.find("\"")? } catch { std.NotFound { .. } => continue }
+        let q2 = try { block.find_from("\"", q1 + 1)? } catch { std.NotFound { .. } => continue }
+        let id_view: view str = block[(q1 + 1)..q2]
+        let ext_id = id_view.to_owned()
+        if ext_id.ends_with("@mozilla.org") { continue }
+        let ver = extract_json_str(block, "version")
+        let name = extract_json_str(block, "name")
+        if name.is_empty() { name = ext_id.clone() }
+        let active = block.contains("\"active\":true")
+        let temp = block.contains("\"app-temporary\"")
+        let perms = extract_known_permissions(block)
+        let hosts = extract_broad_hosts(block)
+        let issues: Vec<ExtensionIssue> = []
+        let sev = RiskLevel.None
+        if temp {
+            issues.push(ExtensionIssue {
+                code: "source.temporary",
+                title: "Loaded as an unsigned temporary Firefox add-on",
+                severity: RiskLevel.Medium,
+                remediation: "Remove unless actively developing this add-on.",
+            })
+            sev = risk_max(sev, RiskLevel.Medium)
+        }
+        if !hosts.is_empty() && perms.contains("cookies") {
+            issues.push(ExtensionIssue {
+                code: "combo.session_hijack",
+                title: "Combines all-sites access with cookies API",
+                severity: RiskLevel.High,
+                remediation: "Verify publisher or remove extension.",
+            })
+            sev = risk_max(sev, RiskLevel.High)
+        }
+        let hash_input = "${ext_id}|${ver}|${std.text.join(perms, ",")}|${std.text.join(hosts, ",")}"
+        out.push(ExtensionEntry {
+            id: "browser:${browser}:${profile}:${ext_id}",
+            ext_id: ext_id,
+            browser: browser.clone(),
+            profile: profile.clone(),
+            name: name,
+            version: if ver.is_empty() { "?" } else { ver },
+            manifest_version: 3,
+            enabled: active,
+            source: if temp { "Temporary Add-on" } else { "Mozilla Add-ons" },
+            path: path.clone(),
+            permissions: perms,
+            hosts: hosts,
+            issues: issues,
+            drift: [],
+            risk: sev,
+            content_hash: content_hash_hex(hash_input),
+            reviewed: false,
+        })
+    }
+    out
+}
+
+priv struct ScriptScanResult {
+    issues: Vec<ExtensionIssue>,
+    script_hash: str,
+}
+
+pub fn scan_extension_scripts_dir(dir: str) -> ScriptScanResult needs { std.sys.Fs } {
+    let out: Vec<ExtensionIssue> = []
+    let hash_acc = std.bytes.Bytes.new()
+    if !is_real_dir(dir) { return ScriptScanResult { issues: out, script_hash: "0" } }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return ScriptScanResult { issues: out, script_hash: "0" } }
+    let scanned: u64 = 0
+    for e in entries {
+        if scanned >= 6 { break }
+        if !(e.kind is std.sys.FileKind.File) || !e.name.ends_with(".js") { continue }
+        let p = std.path.join(dir, e.name)
+        let st = try { std.sys.Fs.stat(p)? } catch { std.sys.IoError { .. } => continue }
+        if st.len > 262144u64 { continue }
+        let js = try { std.sys.Fs.read_text(p)? } catch { _ => continue }
+        scanned = scanned + 1
+        hash_acc.push_str("${e.name}:${content_hash_hex(js)};")
+        let hits = scan_js_source(js, e.name)
+        for hit in move hits {
+            out.push(move hit)
+        }
+    }
+    let sh = content_hash_hex(hash_acc.to_str() ?? "")
+    ScriptScanResult { issues: out, script_hash: sh }
+}
+
+pub fn compare_version_str(a: str, b: str) -> i64 {
+    let pa = a.replace("_", ".").split(".")
+    let pb = b.replace("_", ".").split(".")
+    let max_len = if pa.len() > pb.len() { pa.len() } else { pb.len() }
+    let i: u64 = 0
+    while i < max_len {
+        let va = if i < pa.len() { std.num.parse_u64(pa[i]) ?? 0u64 } else { 0u64 }
+        let vb = if i < pb.len() { std.num.parse_u64(pb[i]) ?? 0u64 } else { 0u64 }
+        if va > vb { return 1 }
+        if va < vb { return -1 }
+        i = i + 1
+    }
+    0
+}
+
+pub fn scan_js_source(src: str, filename: str) -> Vec<ExtensionIssue> {
+    let out: Vec<ExtensionIssue> = []
+    if src.contains("eval(atob(") || src.contains("Function(atob(") {
+        out.push(ExtensionIssue {
+            code: "script.obfuscated_eval",
+            title: "Decodes and executes obfuscated JS (${filename})",
+            severity: RiskLevel.High,
+            remediation: "Remove unless you authored this extension.",
+        })
+    }
+    if src.contains("cookies.getAll") {
+        out.push(ExtensionIssue {
+            code: "script.cookies_all",
+            title: "Reads all browser cookies via extension API (${filename})",
+            severity: RiskLevel.High,
+            remediation: "Verify whether bulk cookie access is genuinely required.",
+        })
+    }
+    if src.contains("debugger.attach") {
+        out.push(ExtensionIssue {
+            code: "script.debugger_attach",
+            title: "Attaches browser DevTools debugger to tabs (${filename})",
+            severity: RiskLevel.High,
+            remediation: "Debugger access grants full read/write control over visited pages.",
+        })
+    }
+    if src.contains("management.setEnabled") && src.contains("false") {
+        out.push(ExtensionIssue {
+            code: "script.disable_extensions",
+            title: "Programmatically disables other extensions (${filename})",
+            severity: RiskLevel.High,
+            remediation: "Common behavior of hijacked extensions silencing ad blockers.",
+        })
+    }
+    if src.contains("navigator.clipboard.readText") {
+        out.push(ExtensionIssue {
+            code: "script.clipboard_read",
+            title: "Reads system clipboard text (${filename})",
+            severity: RiskLevel.Medium,
+            remediation: "Confirm clipboard reading is an intentional feature.",
+        })
+    }
+    out
+}
+
+priv fn extract_known_permissions(text: str) -> Vec<str> {
+    let known = [
+        "cookies",
+        "debugger",
+        "proxy",
+        "nativeMessaging",
+        "management",
+        "webRequest",
+        "webRequestBlocking",
+        "declarativeNetRequest",
+        "clipboardRead",
+        "clipboardWrite",
+        "history",
+        "scripting",
+        "downloads",
+        "tabs",
+        "storage",
+        "privacy",
+    ]
+    let out: Vec<str> = []
+    for k in known {
+        if text.contains("\"${k}\"") {
+            out.push(k.clone())
+        }
+    }
+    out
+}
+
+priv fn extract_broad_hosts(text: str) -> Vec<str> {
+    let broad = ["<all_urls>", "*://*/*", "http://*/*", "https://*/*"]
+    let out: Vec<str> = []
+    for b in broad {
+        if text.contains("\"${b}\"") {
+            out.push(b.clone())
+        }
+    }
+    out
+}

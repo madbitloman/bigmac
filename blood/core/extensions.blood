@@ -20,6 +20,8 @@ pub struct ExtensionEntry {
     enabled: bool,
     source: str,
     path: str,
+    remove_path: str,
+    removable: bool,
     permissions: Vec<str>,
     hosts: Vec<str>,
     issues: Vec<ExtensionIssue>,
@@ -27,6 +29,15 @@ pub struct ExtensionEntry {
     risk: RiskLevel,
     content_hash: str,
     reviewed: bool,
+}
+
+pub struct RemoveExtOutcome {
+    removed_count: u64,
+    browser_running: bool,
+    used_admin: bool,
+    cancelled: bool,
+    note: str,
+    error: str,
 }
 
 pub fn scan_browser_extensions(home: str, db_path: str, record_history: bool = true) -> Vec<ExtensionEntry> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
@@ -42,23 +53,34 @@ pub fn scan_browser_extensions(home: str, db_path: str, record_history: bool = t
         ("Arc", "Arc/User Data"),
         ("Vivaldi", "Vivaldi"),
         ("Opera", "com.operasoftware.Opera"),
+        ("Opera GX", "com.operasoftware.OperaGX"),
         ("Chromium", "Chromium"),
     ]
     for pair in chromium {
         let root = "${support}/${pair.1}"
         if !is_real_dir(root) { continue }
-        let entries = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => continue }
+        let prof_dirs: Vec<(str, str)> = []
+        // Older/standard Opera can place `Extensions/` directly under the browser root
+        if is_real_dir("${root}/Extensions") {
+            prof_dirs.push(("Default", root.clone()))
+        }
+        let entries = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => [] }
         for e in entries {
             if !(e.kind is std.sys.FileKind.Dir) { continue }
             let is_prof = e.name == "Default" || e.name.starts_with("Profile ")
             if !is_prof { continue }
-            let prof_dir = std.path.join(root, e.name)
-            let ext_root = "${prof_dir}/Extensions"
+            prof_dirs.push((e.name.clone(), std.path.join(root, e.name)))
+        }
+        let seen_ext_dirs: Set<str> = Set.new()
+        for prof_pair in prof_dirs {
+            let prof_name = prof_pair.0
+            let ext_root = "${prof_pair.1}/Extensions"
             if !is_real_dir(ext_root) { continue }
             let ext_dirs = try { std.sys.Fs.list(ext_root)? } catch { std.sys.IoError { .. } => continue }
             for ed in ext_dirs {
                 if ed.name == "Temp" || !(ed.kind is std.sys.FileKind.Dir) { continue }
                 let ext_path = std.path.join(ext_root, ed.name)
+                if !seen_ext_dirs.insert(ext_path.clone()) { continue }
                 let vers = try { std.sys.Fs.list(ext_path)? } catch { std.sys.IoError { .. } => continue }
                 if vers.is_empty() { continue }
                 // Pick the latest version directory numerically (so 10.0_0 > 9.0_0).
@@ -69,7 +91,7 @@ pub fn scan_browser_extensions(home: str, db_path: str, record_history: bool = t
                 let ver_dir = std.path.join(ext_path, latest)
                 let manifest_path = "${ver_dir}/manifest.json"
                 if !path_exists(manifest_path) { continue }
-                if parse_chromium_extension(manifest_path, ed.name, pair.0, e.name, ver_dir, false) is Option.Some(rec) {
+                if parse_chromium_extension(manifest_path, ed.name, pair.0, prof_name, ver_dir, ext_path, false) is Option.Some(rec) {
                     items.push(move rec)
                 }
             }
@@ -110,9 +132,10 @@ pub fn scan_browser_extensions(home: str, db_path: str, record_history: bool = t
             let path = cols[cols.len() - 1].trim()
             let res_manifest = "${path}/Contents/Resources/manifest.json"
             if path_exists(res_manifest) {
-                if parse_chromium_extension(res_manifest, bid, "Safari", "Default", "${path}/Contents/Resources", false) is Option.Some(rec) {
+                if parse_chromium_extension(res_manifest, bid, "Safari", "Default", "${path}/Contents/Resources", path, false) is Option.Some(rec) {
                     rec.enabled = enabled
                     rec.source = "Safari App Extension"
+                    rec.removable = false
                     items.push(move rec)
                 }
             }
@@ -204,20 +227,132 @@ pub fn scan_browser_extensions(home: str, db_path: str, record_history: bool = t
     out
 }
 
+/// Extracts a top-level (brace depth == 1) JSON string value so nested `"developer": { "name": ... }` doesn't shadow `"name"`.
+pub fn extract_top_level_json_str(text: str, key: str) -> str {
+    let n = text.len()
+    let i: u64 = 0
+    let depth: u64 = 0
+    let in_str = false
+    let esc = false
+    while i < n {
+        let b = text.byte(i)
+        if in_str {
+            if esc {
+                esc = false
+            } else if b == 92u8 {
+                esc = true
+            } else if b == 34u8 {
+                in_str = false
+            }
+            i = i + 1
+            continue
+        }
+        if b == 123u8 {
+            depth = depth + 1
+            i = i + 1
+            continue
+        }
+        if b == 125u8 {
+            if depth > 0 { depth = depth - 1 }
+            i = i + 1
+            continue
+        }
+        if b == 34u8 {
+            if depth == 1 {
+                let k_start = i + 1
+                let j = k_start
+                let k_esc = false
+                while j < n {
+                    let kb = text.byte(j)
+                    if k_esc { k_esc = false }
+                    else if kb == 92u8 { k_esc = true }
+                    else if kb == 34u8 { break }
+                    j = j + 1
+                }
+                let k_view: view str = text[k_start..j]
+                let found_key = k_view.to_owned()
+                // Skip whitespace after closing quote
+                let c = j + 1
+                while c < n && (text.byte(c) == 32u8 || text.byte(c) == 9u8 || text.byte(c) == 10u8 || text.byte(c) == 13u8) {
+                    c = c + 1
+                }
+                if c < n && text.byte(c) == 58u8 && found_key == key {
+                    let vpos = c + 1
+                    while vpos < n && (text.byte(vpos) == 32u8 || text.byte(vpos) == 9u8 || text.byte(vpos) == 10u8 || text.byte(vpos) == 13u8) {
+                        vpos = vpos + 1
+                    }
+                    if vpos < n && text.byte(vpos) == 34u8 {
+                        let out = std.bytes.Bytes.new()
+                        let p = vpos + 1
+                        let v_esc = false
+                        while p < n {
+                            let vb = text.byte(p)
+                            if v_esc { out.push_byte(vb); v_esc = false }
+                            else if vb == 92u8 { v_esc = true }
+                            else if vb == 34u8 { break }
+                            else { out.push_byte(vb) }
+                            p = p + 1
+                        }
+                        return out.to_str() ?? ""
+                    }
+                }
+                i = j + 1
+                continue
+            }
+            in_str = true
+        }
+        i = i + 1
+    }
+    extract_json_str(text, key)
+}
+
+priv fn resolve_locale_msg(dir: str, raw_name: str) -> str needs { std.sys.Fs } {
+    if !raw_name.starts_with("__MSG_") || !raw_name.ends_with("__") || raw_name.len() <= 8 {
+        return raw_name.clone()
+    }
+    let key_v: view str = raw_name[6..(raw_name.len() - 2)]
+    let msg_key = key_v.to_owned()
+    let locale_paths: Vec<str> = [
+        "${dir}/_locales/en/messages.json",
+        "${dir}/_locales/en_US/messages.json",
+        "${dir}/_locales/en_GB/messages.json",
+    ]
+    for lp in locale_paths {
+        let txt = try { std.sys.Fs.read_text(lp)? } catch { _ => continue }
+        let pat = "\"${msg_key}\""
+        let pos = try { txt.find(pat)? } catch { std.NotFound { .. } => {
+            let ltxt = ascii_lower(txt)
+            let lpat = ascii_lower(pat)
+            try { ltxt.find(lpat)? } catch { std.NotFound { .. } => continue }
+        } }
+        let slice_end = if pos + 400 < txt.len() { pos + 400 } else { txt.len() }
+        let sub_v: view str = txt[pos..slice_end]
+        let val = extract_json_str(sub_v.to_owned(), "message")
+        if !val.is_empty() { return val }
+    }
+    ""
+}
+
 pub fn parse_chromium_extension(
     manifest_path: str,
     ext_id: str,
     browser: str,
     profile: str,
     dir: str,
+    remove_path: str,
     unpacked: bool,
 ) -> Option<ExtensionEntry> needs { std.sys.Fs } {
     let text = try { std.sys.Fs.read_text(manifest_path)? } catch { _ => return Option.None }
-    let name = extract_json_str(text, "name")
-    if name.is_empty() || name.starts_with("__MSG_") {
-        name = ext_id.clone()
+    let raw_name = extract_top_level_json_str(text, "name")
+    let name = if raw_name.starts_with("__MSG_") {
+        let resolved = resolve_locale_msg(dir, raw_name)
+        if resolved.is_empty() { ext_id.clone() } else { resolved }
+    } else if raw_name.is_empty() {
+        ext_id.clone()
+    } else {
+        raw_name
     }
-    let version = extract_json_str(text, "version")
+    let version = extract_top_level_json_str(text, "version")
     if version.is_empty() { version = "?" }
     let mv: i64 = if text.contains("\"manifest_version\": 3") || text.contains("\"manifest_version\":3") { 3 } else { 2 }
     let update_url = extract_json_str(text, "update_url")
@@ -348,6 +483,7 @@ pub fn parse_chromium_extension(
     for iss in issues { issue_codes.push("${iss.code}:${iss.title}") }
     issue_codes.sort()
     let hash_input = "${ext_id}|${version}|${content_hash_hex(text)}|${js_res.script_hash}|${std.text.join(issue_codes, ",")}"
+    let is_removable = browser != "Safari" && !remove_path.contains(".app/") && !remove_path.is_empty()
     Option.Some(ExtensionEntry {
         id: "browser:${browser}:${profile}:${ext_id}",
         ext_id: ext_id.clone(),
@@ -359,6 +495,8 @@ pub fn parse_chromium_extension(
         enabled: true,
         source: if unpacked { "Unpacked (Developer mode)" } else if sideloaded { "Sideloaded" } else { "Web Store" },
         path: dir.clone(),
+        remove_path: remove_path.clone(),
+        removable: is_removable,
         permissions: perms,
         hosts: hosts,
         issues: issues,
@@ -407,6 +545,8 @@ priv fn parse_firefox_extensions_json(path: str, browser: str, profile: str) -> 
             })
             sev = risk_max(sev, RiskLevel.High)
         }
+        let xpi_path = extract_json_str(block, "path")
+        let ff_rem = !xpi_path.is_empty() && !xpi_path.contains(".app/") && xpi_path.contains("/extensions/")
         let hash_input = "${ext_id}|${ver}|${std.text.join(perms, ",")}|${std.text.join(hosts, ",")}"
         out.push(ExtensionEntry {
             id: "browser:${browser}:${profile}:${ext_id}",
@@ -418,7 +558,9 @@ priv fn parse_firefox_extensions_json(path: str, browser: str, profile: str) -> 
             manifest_version: 3,
             enabled: active,
             source: if temp { "Temporary Add-on" } else { "Mozilla Add-ons" },
-            path: path.clone(),
+            path: if !xpi_path.is_empty() { xpi_path.clone() } else { path.clone() },
+            remove_path: xpi_path,
+            removable: ff_rem,
             permissions: perms,
             hosts: hosts,
             issues: issues,
@@ -557,4 +699,167 @@ priv fn extract_broad_hosts(text: str) -> Vec<str> {
         }
     }
     out
+}
+
+// MARK: - Reversible Browser Extension Removal (Chrome, Opera, Brave, Edge, Arc, Vivaldi, Firefox)
+
+priv fn browser_process_name(browser: str) -> str {
+    if browser == "Chrome" { "Google Chrome" }
+    else if browser == "Chrome Canary" { "Google Chrome Canary" }
+    else if browser == "Brave" { "Brave Browser" }
+    else if browser == "Edge" { "Microsoft Edge" }
+    else if browser == "Opera GX" { "Opera GX" }
+    else { browser.clone() }
+}
+
+priv fn browser_support_rel(browser: str) -> str {
+    if browser == "Chrome" { "Google/Chrome" }
+    else if browser == "Chrome Canary" { "Google/Chrome Canary" }
+    else if browser == "Brave" { "BraveSoftware/Brave-Browser" }
+    else if browser == "Edge" { "Microsoft Edge" }
+    else if browser == "Arc" { "Arc/User Data" }
+    else if browser == "Vivaldi" { "Vivaldi" }
+    else if browser == "Opera" { "com.operasoftware.Opera" }
+    else if browser == "Opera GX" { "com.operasoftware.OperaGX" }
+    else if browser == "Chromium" { "Chromium" }
+    else { "" }
+}
+
+/// Safely moves a browser extension and its companion settings/external-stub files reversibly to Trash.
+/// Falls back to a single admin-staged Trash move if root-owned; logs every outcome/error to SQLite.
+pub fn remove_browser_extension(
+    ext: ExtensionEntry,
+    home: str,
+    db_path: str,
+    user: str,
+) -> RemoveExtOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if !ext.removable || ext.browser == "Safari" || ext.remove_path.is_empty() || ext.remove_path.contains(".app/") {
+        let msg = if ext.browser == "Safari" {
+            "Safari extensions are managed inside their host app. Disable in Safari Settings or uninstall the host app in Applications."
+        } else {
+            "This extension is bundled inside ${ext.browser} and cannot be deleted separately."
+        }
+        return RemoveExtOutcome { removed_count: 0, browser_running: false, used_admin: false, cancelled: false, note: "", error: msg }
+    }
+
+    let main_target = strip_trailing_slash(std.path.normalize(ext.remove_path))
+    let in_ext_dir = main_target.contains("/Extensions/") || main_target.contains("/extensions/")
+    if !in_ext_dir || is_protected(main_target, home) || !parent_is_real(main_target) {
+        let msg = "Refused to remove extension path outside browser Extensions folder."
+        log_event(db_path, "WARN", "Extensions", msg, main_target, home, user)
+        return RemoveExtOutcome { removed_count: 0, browser_running: false, used_admin: false, cancelled: false, note: "", error: msg }
+    }
+
+    // Collect primary extension folder/xpi + companion local settings & External Extensions stub (if present)
+    let targets: Vec<str> = [main_target.clone()]
+    let parent_ext_dir = dirname(main_target)
+    if basename(parent_ext_dir) == "Extensions" {
+        let prof_dir = dirname(parent_ext_dir)
+        let local_settings = "${prof_dir}/Local Extension Settings/${ext.ext_id}"
+        if path_exists(local_settings) && parent_is_real(local_settings) {
+            targets.push(move local_settings)
+        }
+        let sync_settings = "${prof_dir}/Sync Extension Settings/${ext.ext_id}"
+        if path_exists(sync_settings) && parent_is_real(sync_settings) {
+            targets.push(move sync_settings)
+        }
+    }
+    let rel = browser_support_rel(ext.browser)
+    if !rel.is_empty() {
+        let user_stub = "${home}/Library/Application Support/${rel}/External Extensions/${ext.ext_id}.json"
+        if path_exists(user_stub) && parent_is_real(user_stub) { targets.push(move user_stub) }
+        let sys_stub = "/Library/Application Support/${rel}/External Extensions/${ext.ext_id}.json"
+        if path_exists(sys_stub) && parent_is_real(sys_stub) { targets.push(move sys_stub) }
+    }
+
+    let bproc = browser_process_name(ext.browser)
+    let running = run_cmd("/usr/bin/pgrep", ["-ix", bproc], 2000u64).ok
+
+    let uid = run_cmd("/usr/bin/id", ["-u"], 3000u64).stdout.trim()
+    let removed: u64 = 0
+    let as_root: Vec<str> = []
+    let first_err = ""
+
+    for t in targets {
+        if is_protected(t, home) || !parent_is_real(t) { continue }
+        if !path_exists(t) { continue }
+        // Clear any user-immutable uchg flag that can block Trash moves
+        let _ = run_cmd("/usr/bin/chflags", ["-R", "nouchg", t.clone()], 4000u64)
+        if check_needs_admin(t, uid) {
+            as_root.push(t.clone())
+            continue
+        }
+        let err = move_to_trash(t, home)
+        if err.is_empty() {
+            removed = removed + 1
+        } else {
+            first_err = err
+            as_root.push(t.clone())
+        }
+    }
+
+    // Root-owned / locked fallback: single admin-staged reversible move to Trash
+    let used_admin = false
+    let cancelled = false
+    let err_out = ""
+    if !as_root.is_empty() {
+        used_admin = true
+        let stamp = now_seconds()
+        let stage = "/private/var/tmp/BigMac-ext-removal-${stamp}"
+        let cmds: Vec<str> = ["D=${shell_quote(stage)}; /bin/mkdir -m 700 -- \"$$D\" || exit 1"]
+        let idx: u64 = 1
+        for rt in as_root {
+            let parent = dirname(rt)
+            let name = basename(rt)
+            let st = run_cmd("/usr/bin/stat", ["-f", "%d:%i", parent.clone()], 3000u64)
+            if !st.ok { continue }
+            let dev_ino = st.stdout.trim()
+            cmds.push("( cd -P -- ${shell_quote(parent)} && [ \"$$(/usr/bin/stat -f %d:%i .)\" = ${shell_quote(dev_ino)} ] && /usr/bin/chflags -R nouchg -- ${shell_quote("./${name}")} 2>/dev/null; /bin/mv -n -- ${shell_quote("./${name}")} \"$$D/\"${shell_quote("${idx} ${name}")} )")
+            idx = idx + 1
+        }
+        cmds.push("/usr/sbin/chown -h ${uid} \"$$D\"")
+        let joined = std.text.join(cmds, "; ")
+        let script = "do shell script \"${applescript_escape("${joined}; true")}\" with administrator privileges"
+        let res = run_cmd("/usr/bin/osascript", ["-e", script], 120000u64)
+        if !res.ok {
+            if res.stderr.contains("-128") || res.stderr.contains("User canceled") {
+                cancelled = true
+                err_out = "Administrator password prompt was cancelled."
+            } else {
+                err_out = res.stderr.trim()
+            }
+        }
+        if path_exists(stage) {
+            let _ = move_to_trash(stage, home)
+        }
+        for rt in as_root {
+            if !path_exists(rt) {
+                removed = removed + 1
+            } else if err_out.is_empty() {
+                err_out = if !first_err.is_empty() { first_err.clone() } else { "Could not move ${basename(rt)} to Trash." }
+            }
+        }
+    }
+
+    let note = if removed > 0 && running {
+        "Quit and reopen ${ext.browser} to finish unloading it."
+    } else {
+        ""
+    }
+    if !err_out.is_empty() {
+        log_event(db_path, "ERROR", "Extensions", "Failed to remove ${ext.name} (${ext.browser}): ${err_out}", main_target, home, user)
+        record_block_event(db_path, "extension_remove", "${ext.name} (${ext.browser})", "remove", err_out, false, home, user)
+    } else {
+        let det = if !note.is_empty() { "Moved ${removed} item(s) to Trash. ${note}" } else { "Moved ${removed} item(s) to Trash" }
+        record_block_event(db_path, "extension_remove", "${ext.name} (${ext.browser})", "remove", det, true, home, user)
+    }
+
+    RemoveExtOutcome {
+        removed_count: removed,
+        browser_running: running,
+        used_admin: used_admin,
+        cancelled: cancelled,
+        note: note,
+        error: err_out,
+    }
 }

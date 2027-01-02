@@ -4,24 +4,43 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BLOOD_DIR="$ROOT/blood"
 APP_DIR="$ROOT/build/BigMacBlood.app"
+ASSETS_OUT="$APP_DIR/Contents/Resources/assets"
 
 cd "$BLOOD_DIR"
 blood check
 blood build app.main -o ./bigmac-blood
 
 rm -rf "$APP_DIR"
-mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/assets" "$BLOOD_DIR/assets"
+mkdir -p "$APP_DIR/Contents/MacOS" "$ASSETS_OUT" "$BLOOD_DIR/assets"
 
 cp "$BLOOD_DIR/bigmac-blood" "$APP_DIR/Contents/MacOS/BigMac"
 chmod +x "$APP_DIR/Contents/MacOS/BigMac"
 
-# Use the exact original BigMac app icon (.icns) and original relief/logo assets
+# Use the exact original BigMac app icon (.icns)
 cp "$ROOT/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 
-ffmpeg -y -i "$ROOT/Resources/AppIcon.png" -vf "scale=256:256" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/app_icon.rgba" -loglevel error
-ffmpeg -y -i "$ROOT/Resources/Assets/burger_relief/frame_00.png" -vf "scale=256:256" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/burger_relief.rgba" -loglevel error
-cp "$BLOOD_DIR/assets/app_icon.rgba" "$APP_DIR/Contents/Resources/assets/"
-cp "$BLOOD_DIR/assets/burger_relief.rgba" "$APP_DIR/Contents/Resources/assets/"
+# Bake original BigMac logo, 24-frame ceramic burger relief, 24-frame Bloodshot purge sweep, and empty-state artwork
+ffmpeg -y -i "$ROOT/Resources/AppIcon.png" -vf "scale=128:128" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/app_icon.rgba" -loglevel error
+
+# 24-frame CeramicBurgerRelief (128x128 RGBA pack)
+ffmpeg -y -framerate 24 -i "$ROOT/Resources/Assets/burger_relief/frame_%02d.png" -vf "scale=128:128" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/burger_relief_24.rgba" -loglevel error
+
+# 24-frame Bloodshot PurgeSweepBanner (480x136 RGBA pack)
+ffmpeg -y -framerate 24 -i "$ROOT/Resources/Assets/purge_sweep/frame_%02d.png" -vf "scale=480:136:force_original_aspect_ratio=increase,crop=480:136" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/purge_sweep_24.rgba" -loglevel error
+
+# Original empty-state editorial artwork
+ffmpeg -y -i "$ROOT/Resources/Assets/empty_clean_dark.jpg" -vf "scale=220:124:force_original_aspect_ratio=increase,crop=220:124" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/empty_clean.rgba" -loglevel error
+ffmpeg -y -i "$ROOT/Resources/Assets/empty_duplicates.png" -vf "scale=220:124:force_original_aspect_ratio=decrease,pad=220:124:(ow-iw)/2:(oh-ih)/2:color=0x00000000" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/empty_duplicates.rgba" -loglevel error
+ffmpeg -y -i "$ROOT/Resources/Assets/empty_network_dark.jpg" -vf "scale=240:124:force_original_aspect_ratio=increase,crop=240:124" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/empty_network.rgba" -loglevel error
+ffmpeg -y -i "$ROOT/Resources/Assets/empty_security.png" -vf "scale=220:124:force_original_aspect_ratio=decrease,pad=220:124:(ow-iw)/2:(oh-ih)/2:color=0x00000000" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/empty_security.rgba" -loglevel error
+
+cp "$BLOOD_DIR/assets/app_icon.rgba" "$ASSETS_OUT/"
+cp "$BLOOD_DIR/assets/burger_relief_24.rgba" "$ASSETS_OUT/"
+cp "$BLOOD_DIR/assets/purge_sweep_24.rgba" "$ASSETS_OUT/"
+cp "$BLOOD_DIR/assets/empty_clean.rgba" "$ASSETS_OUT/"
+cp "$BLOOD_DIR/assets/empty_duplicates.rgba" "$ASSETS_OUT/"
+cp "$BLOOD_DIR/assets/empty_network.rgba" "$ASSETS_OUT/"
+cp "$BLOOD_DIR/assets/empty_security.rgba" "$ASSETS_OUT/"
 
 cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -60,4 +79,4 @@ EOF
 
 codesign --force --deep --sign - "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
-echo "Packaged and signed with original BigMac icon: $APP_DIR"
+echo "Packaged and signed with original icon + animations: $APP_DIR"

@@ -109,9 +109,13 @@ pub fn draw_overview(s: AppState, mut v: ui.View<Msg>) {
     let hosts_lbl = if s.posture.hosts_installed { "${s.posture.hosts_entries} hosts blocked" } else { "Off" }
 
     v.row("ov_prot", ui.Box { w: ui.Sizing.Fill, gap: 12.0, align: ui.Align.Center, style: card }) { mut v =>
-        if !s.burger_img.is_none() {
+        if !s.burger_frames.is_empty() {
+            let bf = if s.burger_frame < s.burger_frames.len() { s.burger_frame } else { s.burger_frames.len() - 1 }
             let b_st = v.style(ui.Style { radius: 9.0 })
-            v.image_styled("ov_logo", ui.Size { w: 42.0, h: 42.0 }, s.burger_img, b_st)
+            v.row("ov_logo_btn", ui.Box { w: ui.Sizing.Hug, h: ui.Sizing.Hug }) { mut v =>
+                v.on_click(Msg.ReplayBurgerRelief)
+                v.image_styled("ov_logo", ui.Size { w: 46.0, h: 46.0 }, s.burger_frames[bf], b_st)
+            }
         } else {
             v.icon("ov_logo_fb", "shield.lefthalf.filled", ui.Size { w: 34.0, h: 34.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: h_tint } })
         }
@@ -131,6 +135,9 @@ pub fn draw_overview(s: AppState, mut v: ui.View<Msg>) {
 
     // Two-column responsive layout (Left: SummaryCard, MemoryCard, DiskCard | Right: Unified Tools Card)
     let cleanable = total_clean_bytes(s) + total_dup_wasted(s)
+    let vw = v.width()
+    let raw_bar_w = (vw - 232.0 - 44.0 - 12.0) * 0.5 - 32.0
+    let bar_w = if raw_bar_w < 260.0 { 260.0 } else if raw_bar_w > 520.0 { 520.0 } else { raw_bar_w }
     v.row("ov_cols", ui.Box { w: ui.Sizing.Fill, gap: 12.0, align: ui.Align.Start }) { mut v =>
         // Left Column: Live System Cards
         v.col("ov_left", ui.Box { w: ui.Sizing.Fill, gap: 12.0 }) { mut v =>
@@ -141,7 +148,7 @@ pub fn draw_overview(s: AppState, mut v: ui.View<Msg>) {
                     draw_big_stat(mut v, "st_ram", "RAM", core.format_pct(s.metrics.ram_pressure), C_TEXT, Option.Some(P_RAM))
                     draw_big_stat(mut v, "st_ssd", "SSD", core.format_pct(s.metrics.disk_pct), C_TEXT, Option.Some(P_SSD))
                 }
-                draw_cpu_bars(mut v, "sc_bars", s.cpu_history, 420.0, 38.0)
+                draw_cpu_bars(mut v, "sc_bars", s.cpu_history, bar_w, 34.0)
                 v.row("sc_leg", ui.Box { w: ui.Sizing.Fill, gap: 16.0 }) { mut v =>
                     draw_legend(mut v, "lg_u", P_USER, "User", core.format_pct(s.metrics.cpu_user), false)
                     draw_legend(mut v, "lg_s", P_SYSTEM, "System", core.format_pct(s.metrics.cpu_sys), false)
@@ -162,7 +169,7 @@ pub fn draw_overview(s: AppState, mut v: ui.View<Msg>) {
                     (s.metrics.ram_cached.to_f32(), P_USER),
                     (s.metrics.ram_free.to_f32(), P_FREE),
                 ]
-                draw_stacked_bar(mut v, "mem_bar", mem_parts, s.metrics.ram_total.to_f32(), 420.0, 12.0)
+                draw_stacked_bar(mut v, "mem_bar", mem_parts, s.metrics.ram_total.to_f32(), bar_w, 9.0)
                 v.row("mem_lg1", ui.Box { w: ui.Sizing.Fill, gap: 10.0 }) { mut v =>
                     draw_legend(mut v, "ml_w", P_SYSTEM, "Wired", core.format_memory_bytes(s.metrics.ram_wired), true)
                     draw_legend(mut v, "ml_a", P_RAM, "App", core.format_memory_bytes(s.metrics.ram_app), true)
@@ -188,7 +195,7 @@ pub fn draw_overview(s: AppState, mut v: ui.View<Msg>) {
                     (used_after.to_f32(), P_SSD),
                     (recl_cap.to_f32(), P_FREE),
                 ]
-                draw_stacked_bar(mut v, "dk_bar", dk_parts, s.metrics.disk_total.to_f32(), 420.0, 12.0)
+                draw_stacked_bar(mut v, "dk_bar", dk_parts, s.metrics.disk_total.to_f32(), bar_w, 9.0)
                 v.row("dk_lg", ui.Box { w: ui.Sizing.Fill, gap: 16.0 }) { mut v =>
                     draw_legend(mut v, "dl_u", P_SSD, "Used", core.format_bytes(s.metrics.disk_used), false)
                     draw_legend(mut v, "dl_r", P_FREE, "Reclaimable", if recl_cap > 0 { core.format_bytes(recl_cap) } else { "Scan to measure" }, false)
@@ -199,10 +206,10 @@ pub fn draw_overview(s: AppState, mut v: ui.View<Msg>) {
         // Right Column: Unified Tools Card (exact 1-to-1 with `OverviewView.toolsCard`)
         v.col("ov_tools", ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: card }) { mut v =>
             v.text("tl_h", "Tools", ct)
-            let aud_hl = if !s.audit_scanned { "Not run" } else if live_high > 0 { "${live_high} high" } else if live_med > 0 { "${live_med} to check" } else { "No flagged findings" }
-            let aud_col = if !s.audit_scanned { C_SECONDARY } else if live_high > 0 { C_RED } else if live_med > 0 { C_ORANGE } else { C_GREEN }
+            let aud_hl = if s.audit_scanning { "Scanning…" } else if !s.audit_scanned { "Not run" } else if live_high > 0 { "${live_high} high" } else if live_med > 0 { "${live_med} to check" } else { "No flagged findings" }
+            let aud_col = if s.audit_scanning { C_ACCENT } else if !s.audit_scanned { C_SECONDARY } else if live_high > 0 { C_RED } else if live_med > 0 { C_ORANGE } else { C_GREEN }
             let aud_det = if !s.audit_scanned { "Persistence, processes, credentials, extensions" } else { "${s.audit_findings.len()} checked" }
-            draw_tool_row(mut v, "tr_aud", Pane.Audit, "shield.lefthalf.filled", "Security", aud_hl, aud_col, aud_det, "Run audit", Option.Some(Msg.ScanAudit))
+            draw_tool_row(mut v, "tr_aud", Pane.Audit, "shield.lefthalf.filled", "Security", aud_hl, aud_col, aud_det, if s.audit_scanning { "" } else { "Run audit" }, if s.audit_scanning { Option.None } else { Option.Some(Msg.ScanAudit) })
 
             let ad_hl = if s.posture.hosts_installed { "On" } else { "Off" }
             let ad_col = if s.posture.hosts_installed { C_GREEN } else { C_SECONDARY }
@@ -211,34 +218,34 @@ pub fn draw_overview(s: AppState, mut v: ui.View<Msg>) {
 
             let ext_high = count_ext_high(s)
             let ext_chg = count_ext_changed(s)
-            let ext_hl = if !s.ext_scanned { "Not scanned" } else if ext_high > 0 { "${ext_high} high" } else if ext_chg > 0 { "${ext_chg} changed" } else { "${s.extensions.len()} checked" }
-            let ext_col = if !s.ext_scanned { C_SECONDARY } else if ext_high > 0 { C_RED } else if ext_chg > 0 { C_BLUE } else { C_GREEN }
-            let ext_det = if !s.ext_scanned { "Analyze Chrome, Safari & Firefox extensions against common issues" } else { "${s.extensions.len()} extension(s)" }
-            draw_tool_row(mut v, "tr_ext", Pane.Extensions, "puzzlepiece.extension", "Extensions", ext_hl, ext_col, ext_det, "Scan", Option.Some(Msg.ScanExtensions))
+            let ext_hl = if s.ext_scanning { "Scanning…" } else if !s.ext_scanned { "Not scanned" } else if ext_high > 0 { "${ext_high} high" } else if ext_chg > 0 { "${ext_chg} changed" } else { "${s.extensions.len()} checked" }
+            let ext_col = if s.ext_scanning { C_ACCENT } else if !s.ext_scanned { C_SECONDARY } else if ext_high > 0 { C_RED } else if ext_chg > 0 { C_BLUE } else { C_GREEN }
+            let ext_det = if !s.ext_scanned { "Analyze Chrome, Opera, Safari & Firefox extensions" } else { "${s.extensions.len()} extension(s)" }
+            draw_tool_row(mut v, "tr_ext", Pane.Extensions, "puzzlepiece.extension", "Extensions", ext_hl, ext_col, ext_det, if s.ext_scanning { "" } else { "Scan" }, if s.ext_scanning { Option.None } else { Option.Some(Msg.ScanExtensions) })
 
             let cl_tot = total_clean_bytes(s)
-            let cl_hl = if !s.clean_scanned { "Not scanned" } else { core.format_bytes(cl_tot) }
-            let cl_col = if !s.clean_scanned { C_SECONDARY } else { C_TEXT }
+            let cl_hl = if s.clean_scanning { "Scanning…" } else if !s.clean_scanned { "Not scanned" } else { core.format_bytes(cl_tot) }
+            let cl_col = if s.clean_scanning { C_ACCENT } else if !s.clean_scanned { C_SECONDARY } else { C_TEXT }
             let cl_det = if !s.clean_scanned { "Caches, logs, Xcode, Docker, worktrees, Trash" } else { "${s.clean_items.len()} items scanned" }
-            draw_tool_row(mut v, "tr_cl", Pane.Clean, "sparkles", "Clean", cl_hl, cl_col, cl_det, "Scan", Option.Some(Msg.ScanClean { dev_only: false }))
+            draw_tool_row(mut v, "tr_cl", Pane.Clean, "sparkles", "Clean", cl_hl, cl_col, cl_det, if s.clean_scanning { "" } else { "Scan" }, if s.clean_scanning { Option.None } else { Option.Some(Msg.ScanClean { dev_only: false }) })
 
             let dup_w = total_dup_wasted(s)
-            let dup_hl = if !s.dup_scanned { "Not scanned" } else if s.dup_groups.is_empty() { "No duplicates found" } else { core.format_bytes(dup_w) }
-            let dup_col = if s.dup_groups.is_empty() { C_SECONDARY } else { C_TEXT }
+            let dup_hl = if s.dup_scanning { "Scanning…" } else if !s.dup_scanned { "Not scanned" } else if s.dup_groups.is_empty() { "No duplicates found" } else { core.format_bytes(dup_w) }
+            let dup_col = if s.dup_scanning { C_ACCENT } else if s.dup_groups.is_empty() { C_SECONDARY } else { C_TEXT }
             let dup_det = if s.dup_groups.is_empty() { "Identical files verified by streaming content hash" } else { "${s.dup_groups.len()} group(s)" }
-            draw_tool_row(mut v, "tr_dup", Pane.Duplicates, "square.on.square", "Duplicates", dup_hl, dup_col, dup_det, "Scan", Option.Some(Msg.ScanDuplicates))
+            draw_tool_row(mut v, "tr_dup", Pane.Duplicates, "square.on.square", "Duplicates", dup_hl, dup_col, dup_det, if s.dup_scanning { "" } else { "Scan" }, if s.dup_scanning { Option.None } else { Option.Some(Msg.ScanDuplicates) })
 
             let unused_n = count_unused_apps(s)
-            let app_hl = if !s.apps_scanned { "Not scanned" } else { "${unused_n} unused" }
-            let app_col = if !s.apps_scanned { C_SECONDARY } else if unused_n > 0 { C_ORANGE } else { C_TEXT }
+            let app_hl = if s.apps_scanning { "Scanning…" } else if !s.apps_scanned { "Not scanned" } else { "${unused_n} unused" }
+            let app_col = if s.apps_scanning { C_ACCENT } else if !s.apps_scanned { C_SECONDARY } else if unused_n > 0 { C_ORANGE } else { C_TEXT }
             let app_det = if !s.apps_scanned { "Last-used dates, root apps & support files" } else { "${s.apps.len()} installed apps" }
-            draw_tool_row(mut v, "tr_app", Pane.Apps, "square.grid.2x2", "Apps", app_hl, app_col, app_det, "Scan", Option.Some(Msg.ScanApps))
+            draw_tool_row(mut v, "tr_app", Pane.Apps, "square.grid.2x2", "Apps", app_hl, app_col, app_det, if s.apps_scanning { "" } else { "Scan" }, if s.apps_scanning { Option.None } else { Option.Some(Msg.ScanApps) })
 
             let flag_net = count_flagged_sockets(s)
-            let net_hl = if !s.net_scanned { "No reading" } else { "${s.sockets.len()} sockets" }
-            let net_col = if !s.net_scanned { C_SECONDARY } else if flag_net > 0 { C_ORANGE } else { C_TEXT }
+            let net_hl = if s.net_in_flight { "Scanning…" } else if !s.net_scanned { "No reading" } else { "${s.sockets.len()} sockets" }
+            let net_col = if s.net_in_flight { C_ACCENT } else if !s.net_scanned { C_SECONDARY } else if flag_net > 0 { C_ORANGE } else { C_TEXT }
             let net_det = if !s.net_scanned { "Outbound and listening connections by process" } else { "${flag_net} flagged" }
-            draw_tool_row(mut v, "tr_net", Pane.Network, "point.3.connected.trianglepath.dotted", "Network", net_hl, net_col, net_det, "Snapshot", Option.Some(Msg.ScanNetwork))
+            draw_tool_row(mut v, "tr_net", Pane.Network, "point.3.connected.trianglepath.dotted", "Network", net_hl, net_col, net_det, if s.net_in_flight { "" } else { "Snapshot" }, if s.net_in_flight { Option.None } else { Option.Some(Msg.ScanNetwork) })
         }
     }
 }
@@ -274,6 +281,8 @@ priv fn draw_tool_row(
         }
         if move action_msg is Option.Some(m) {
             v.button_styled("${key}_act", action_lbl, ghost, move m)
+        } else if hl_color == C_ACCENT {
+            draw_scan_sweep(mut v, "${key}_sw", 14.0, C_SECONDARY)
         }
         draw_icon_btn(mut v, "${key}_chev", "chevron.right", C_TERTIARY, Msg.SelectPane { pane: pane })
     }
@@ -373,13 +382,26 @@ pub fn draw_clean(s: AppState, mut v: ui.View<Msg>) {
 
     if !s.clean_scanned {
         v.col("cl_empty", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: card }) { mut v =>
-            v.icon("cl_eic", "sparkles", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_SECONDARY } })
+            if !s.empty_clean_img.is_none() {
+                let art_st = v.style(ui.Style { radius: 8.0, border: Option.Some(C_BORDER), border_w: 1.0 })
+                v.image_styled("cl_eart", ui.Size { w: 220.0, h: 124.0 }, s.empty_clean_img, art_st)
+            } else {
+                v.icon("cl_eic", "sparkles", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: if s.clean_scanning { C_ACCENT } else { C_SECONDARY } } })
+            }
             let et = v.style(style_text(15.0, C_TEXT, ui.FACE_SEMIBOLD))
-            v.text("cl_et", "Nothing scanned yet", et)
-            v.text("cl_es", "Caches, logs, Xcode archives & simulators, Docker, git worktrees, package caches, local databases, Trash, old downloads and large files.", sub)
-            v.row("cl_eb", ui.Box { w: ui.Sizing.Hug, gap: 8.0 }) { mut v =>
-                v.button_styled("cl_escan", "Scan All", prim, Msg.ScanClean { dev_only: false })
-                v.button_styled("cl_edev", "Scan Dev Only", ghost, Msg.ScanClean { dev_only: true })
+            if s.clean_scanning {
+                v.row("cl_esw", ui.Box { w: ui.Sizing.Hug, gap: 8.0, align: ui.Align.Center }) { mut v =>
+                    draw_scan_sweep(mut v, "cl_eswi", 14.0, C_ACCENT)
+                    v.text("cl_et", "Scanning Mac caches and developer files…", et)
+                }
+                v.text("cl_es", "Measuring Xcode, CoreSimulator, Docker, git worktrees, package caches, Trash, and large files in background.", sub)
+            } else {
+                v.text("cl_et", "Nothing scanned yet", et)
+                v.text("cl_es", "Caches, logs, Xcode archives & simulators, Docker, git worktrees, package caches, local databases, Trash, old downloads and large files.", sub)
+                v.row("cl_eb", ui.Box { w: ui.Sizing.Hug, gap: 8.0 }) { mut v =>
+                    v.button_styled("cl_escan", "Scan All", prim, Msg.ScanClean { dev_only: false })
+                    v.button_styled("cl_edev", "Scan Dev Only", ghost, Msg.ScanClean { dev_only: true })
+                }
             }
         }
         return
@@ -412,7 +434,9 @@ pub fn draw_clean(s: AppState, mut v: ui.View<Msg>) {
                 }
                 if c_sum > 0 { parts.push((c_sum.to_f32(), category_color(cat))) }
             }
-            draw_stacked_bar(mut v, "cs_bar", parts, tot_bytes.to_f32(), 800.0, 9.0)
+            let brk_w = v.width() - 232.0 - 44.0 - 32.0
+            let safe_brk_w = if brk_w < 320.0 { 320.0 } else if brk_w > 980.0 { 980.0 } else { brk_w }
+            draw_stacked_bar(mut v, "cs_bar", parts, tot_bytes.to_f32(), safe_brk_w, 9.0)
         }
     }
 
@@ -641,11 +665,23 @@ pub fn draw_duplicates(s: AppState, mut v: ui.View<Msg>) {
 
     if !s.dup_scanned {
         v.col("du_empty", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: card }) { mut v =>
-            v.icon("du_eic", "square.on.square", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_SECONDARY } })
+            if !s.empty_dup_img.is_none() {
+                v.image("du_eart", ui.Size { w: 220.0, h: 124.0 }, s.empty_dup_img)
+            } else {
+                v.icon("du_eic", "square.on.square", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: if s.dup_scanning { C_ACCENT } else { C_SECONDARY } } })
+            }
             let et = v.style(style_text(15.0, C_TEXT, ui.FACE_SEMIBOLD))
-            v.text("du_et", "No duplicates scanned yet", et)
-            v.text("du_es", "Files are grouped by exact size and verified with streaming 64 KB content hashing.", sub)
-            v.button_styled("du_escan", "Scan", prim, Msg.ScanDuplicates)
+            if s.dup_scanning {
+                v.row("du_esw", ui.Box { w: ui.Sizing.Hug, gap: 8.0, align: ui.Align.Center }) { mut v =>
+                    draw_scan_sweep(mut v, "du_eswi", 14.0, C_ACCENT)
+                    v.text("du_et", "Scanning for duplicate files…", et)
+                }
+                v.text("du_es", "Grouping files by exact size and verifying matches with streaming 64 KB content hashing.", sub)
+            } else {
+                v.text("du_et", "No duplicates scanned yet", et)
+                v.text("du_es", "Files are grouped by exact size and verified with streaming 64 KB content hashing.", sub)
+                v.button_styled("du_escan", "Scan", prim, Msg.ScanDuplicates)
+            }
         }
         return
     }
@@ -782,11 +818,16 @@ pub fn draw_apps(s: AppState, mut v: ui.View<Msg>) {
 
     if !s.apps_scanned {
         v.col("ap_empty", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: card }) { mut v =>
-            v.icon("ap_eic", "square.grid.2x2", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_SECONDARY } })
+            v.icon("ap_eic", "square.grid.2x2", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: if s.apps_scanning { C_ACCENT } else { C_SECONDARY } } })
             let et = v.style(style_text(15.0, C_TEXT, ui.FACE_SEMIBOLD))
-            v.text("ap_et", "No apps scanned", et)
-            v.text("ap_es", "Lists apps in /Applications and ~/Applications with last-used dates and support files.", sub)
-            v.button_styled("ap_escan", "Scan", prim, Msg.ScanApps)
+            if s.apps_scanning {
+                v.text("ap_et", "Scanning installed applications…", et)
+                v.text("ap_es", "Measuring /Applications and ~/Applications bundles, support folders, and launch items.", sub)
+            } else {
+                v.text("ap_et", "No apps scanned", et)
+                v.text("ap_es", "Lists apps in /Applications and ~/Applications with last-used dates and support files.", sub)
+                v.button_styled("ap_escan", "Scan", prim, Msg.ScanApps)
+            }
         }
         return
     }
@@ -864,9 +905,16 @@ pub fn draw_apps(s: AppState, mut v: ui.View<Msg>) {
                             v.text("apn_${idx}", a.name, name_st)
                             if !a.version.is_empty() { v.text("apv_${idx}", a.version, ver_st) }
                         }
-                        let age_txt = if a.last_used_s > 0 { "Used ${core.format_age(a.last_used_s, s.now_s)}" } else { a.bundle_id.clone() }
+                        let age_txt = if a.is_running {
+                            "Running now"
+                        } else if a.last_used_s > 0 {
+                            "Used ${core.format_age(a.last_used_s, s.now_s)}"
+                        } else {
+                            "Last used unknown"
+                        }
+                        let row_age_st = if a.is_running { v.style(style_text(12.0, C_GREEN)) } else { age_st }
                         let sup_txt = if !a.leftovers.is_empty() { "${age_txt} · ${a.leftovers.len()} support file(s) (${core.format_bytes(a.leftover_bytes)})" } else { age_txt }
-                        v.text("apd_${idx}", sup_txt, age_st)
+                        v.text("apd_${idx}", sup_txt, row_age_st)
                     }
                     if a.is_apple { v.text("apa_${idx}", "Apple", apple_tag) }
                     if a.needs_admin && !a.is_apple { draw_pill_dot(mut v, "apad_${idx}", "Admin", C_ORANGE) }

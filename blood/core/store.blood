@@ -70,7 +70,7 @@ pub struct StoreStats {
 }
 
 pub fn default_db_path(home: str) -> str {
-    "${strip_trailing_slash(home)}/Library/Application Support/BigMac/bigmac.sqlite"
+    "${strip_trailing_slash(home)}/Library/Application Support/BigMac/bigmac-blood.sqlite"
 }
 
 priv fn open_db(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {

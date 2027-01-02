@@ -24,12 +24,17 @@ pub enum CleanFilter {
 
 pub enum Msg {
     Tick,
+    AnimTick,
     PollResults,
     SelectPane { pane: Pane },
     ScanAll,
     DismissFDA,
     OpenFDASettings,
     OpenSafariExtensions,
+    OpenTrash,
+    ReplayBurgerRelief,
+    ReplayPurgeSweep,
+    DismissPurgeSweep,
     OpenBrowser { browser: str },
     RevealInFinder { path: str },
     OpenFile { path: str },
@@ -78,6 +83,9 @@ pub enum Msg {
     ClearExtFilters,
     ToggleExtExpand { id: str },
     ToggleExtReviewed { idx: u64 },
+    RequestRemoveExt { idx: u64 },
+    CancelRemoveExt,
+    ConfirmRemoveExt,
     CopyExtReport,
     // Network & AdBlock
     RefreshPosture,
@@ -123,6 +131,7 @@ pub enum Job {
     ExecClean { items: Vec<core.CleanItem>, selected: Set<str>, db_path: str, home: str, user: str },
     ExecDupTrash { paths: Vec<str>, roots: Vec<str>, min_bytes: u64, home: str, db_path: str, user: str },
     ExecUninstall { app: core.AppEntry, inc_leftovers: bool, inc_launch: bool, home: str, db_path: str, user: str, sort_mode: u8 },
+    ExecRemoveExt { ext: core.ExtensionEntry, home: str, db_path: str, user: str },
     ExecFirewall { db_path: str, home: str, user: str },
     ExecBlockIP { ip: str, db_path: str, home: str, user: str },
     ExecUnblockIP { ip: str, db_path: str, home: str, user: str },
@@ -157,6 +166,7 @@ pub enum JobResult {
     ExecCleanDone { outcome: core.CleanOutcome },
     ExecDupTrashDone { removed: u64, freed: u64, err: str, groups: Vec<core.DuplicateGroup> },
     ExecUninstallDone { outcome: core.UninstallOutcome, apps: Vec<core.AppEntry> },
+    ExecRemoveExtDone { outcome: core.RemoveExtOutcome, extensions: Vec<core.ExtensionEntry> },
     FirewallActionDone { posture: core.FirewallPosture, banner: str, is_error: bool, clear_ip: bool },
     KillDone { sockets: Vec<core.ConnectionEntry>, banner: str, is_error: bool },
 }
@@ -217,6 +227,7 @@ pub struct AppState {
     ext_query: str,
     ext_only_flagged: bool,
     ext_expanded: Set<str>,
+    pending_remove_ext_idx: Option<u64>,
     // Network & Firewall
     sockets: Vec<core.ConnectionEntry>,
     posture: core.FirewallPosture,
@@ -240,9 +251,19 @@ pub struct AppState {
     db_stats: core.StoreStats,
     recent_errors: Vec<core.ErrorLogRow>,
     recent_events: Vec<core.BlockEventRow>,
-    // Original BigMac logo & ceramic burger relief GPU textures
+    // Original BigMac logo, 24-frame CeramicBurgerRelief, 24-frame Bloodshot PurgeSweepBanner, and EmptyStateArtwork
     logo_img: ui.ImageId,
-    burger_img: ui.ImageId,
+    burger_frames: Vec<ui.ImageId>,
+    burger_frame: u64,
+    burger_playing: bool,
+    purge_frames: Vec<ui.ImageId>,
+    purge_frame: u64,
+    purge_playing: bool,
+    purge_summary: str,
+    empty_clean_img: ui.ImageId,
+    empty_dup_img: ui.ImageId,
+    empty_net_img: ui.ImageId,
+    empty_sec_img: ui.ImageId,
 }
 
 priv fn default_dup_roots(home: str) -> Vec<str> {
@@ -341,6 +362,7 @@ priv fn initial_state() -> AppState needs { std.sys.Env, std.sys.Clock } {
         ext_query: "",
         ext_only_flagged: false,
         ext_expanded: Set.new(),
+        pending_remove_ext_idx: Option.None,
         sockets: [],
         posture: core.FirewallPosture {
             firewall_enabled: Option.None,
@@ -378,7 +400,17 @@ priv fn initial_state() -> AppState needs { std.sys.Env, std.sys.Clock } {
         recent_errors: [],
         recent_events: [],
         logo_img: ui.ImageId.none(),
-        burger_img: ui.ImageId.none(),
+        burger_frames: [],
+        burger_frame: 0u64,
+        burger_playing: true,
+        purge_frames: [],
+        purge_frame: 0u64,
+        purge_playing: false,
+        purge_summary: "",
+        empty_clean_img: ui.ImageId.none(),
+        empty_dup_img: ui.ImageId.none(),
+        empty_net_img: ui.ImageId.none(),
+        empty_sec_img: ui.ImageId.none(),
     }
 }
 
@@ -569,6 +601,11 @@ priv fn run_worker_job(move job: Job) -> JobResult needs { std.sys.Fs, std.sys.P
             sort_apps_in_place(mut apps, sort_mode)
             JobResult.ExecUninstallDone { outcome: res, apps: apps }
         }
+        Job.ExecRemoveExt { ext, home, db_path, user } => {
+            let res = core.remove_browser_extension(ext, home, db_path, user)
+            let exts = core.scan_browser_extensions(home, db_path, false)
+            JobResult.ExecRemoveExtDone { outcome: res, extensions: exts }
+        }
         Job.ExecFirewall { db_path, home, user } => {
             let err = core.apply_firewall_stealth(true, true, db_path, home, user)
             let posture = core.read_firewall_posture(db_path)
@@ -727,8 +764,11 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
                 s.banner = "Removed ${removed_n} (${core.format_bytes(outcome.freed_bytes)}); ${outcome.failures.len()} failed: ${outcome.failures[0]}"
                 s.banner_is_error = true
             } else {
-                s.banner = "Removed ${removed_n} item(s) · freed ${core.format_bytes(outcome.freed_bytes)}"
+                s.banner = ""
                 s.banner_is_error = false
+                s.purge_summary = "Removed ${removed_n} item(s) · freed ${core.format_bytes(outcome.freed_bytes)}"
+                s.purge_frame = 0u64
+                s.purge_playing = true
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -739,8 +779,11 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
                 s.banner = "Moved ${removed} duplicates; error: ${err}"
                 s.banner_is_error = true
             } else {
-                s.banner = "Moved ${removed} duplicate file(s) (${core.format_bytes(freed)}) to Trash."
+                s.banner = ""
                 s.banner_is_error = false
+                s.purge_summary = "Moved ${removed} duplicate file(s) (${core.format_bytes(freed)}) to Trash."
+                s.purge_frame = 0u64
+                s.purge_playing = true
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -750,8 +793,30 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
                 s.banner = outcome.error
                 s.banner_is_error = true
             } else {
-                s.banner = "Moved ${outcome.removed_count} item(s) (${core.format_bytes(outcome.freed_bytes)}) to Trash."
+                s.banner = ""
                 s.banner_is_error = false
+                s.purge_summary = "Moved ${outcome.removed_count} item(s) (${core.format_bytes(outcome.freed_bytes)}) to Trash."
+                s.purge_frame = 0u64
+                s.purge_playing = true
+            }
+            dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+        }
+        JobResult.ExecRemoveExtDone { outcome, extensions } => {
+            s.extensions = move extensions
+            s.ext_scanned = true
+            if !outcome.error.is_empty() {
+                s.banner = outcome.error
+                s.banner_is_error = true
+            } else {
+                s.banner = ""
+                s.banner_is_error = false
+                s.purge_summary = if !outcome.note.is_empty() {
+                    "Moved ${outcome.removed_count} extension item(s) to Trash. ${outcome.note}"
+                } else {
+                    "Moved ${outcome.removed_count} extension item(s) to Trash."
+                }
+                s.purge_frame = 0u64
+                s.purge_playing = true
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -790,6 +855,26 @@ priv fn on_msg(
                 }
             }
         }
+        Msg.AnimTick => {
+            if s.burger_playing {
+                if s.burger_frame + 1 < s.burger_frames.len() {
+                    s.burger_frame = s.burger_frame + 1
+                } else {
+                    s.burger_playing = false
+                }
+            }
+            if s.purge_playing {
+                if s.purge_frame + 1 < s.purge_frames.len() {
+                    s.purge_frame = s.purge_frame + 1
+                } else {
+                    s.purge_playing = false
+                }
+            }
+        }
+        Msg.OpenTrash => { core.open_trash_folder(s.home) }
+        Msg.ReplayBurgerRelief => { s.burger_frame = 0u64; s.burger_playing = true }
+        Msg.ReplayPurgeSweep => { s.purge_frame = 0u64; s.purge_playing = true }
+        Msg.DismissPurgeSweep => { s.purge_summary = ""; s.purge_playing = false }
         Msg.Tick => {
             if (s.pane is Pane.Overview) && !s.metrics_in_flight {
                 s.metrics_in_flight = true
@@ -805,8 +890,23 @@ priv fn on_msg(
             s.confirming_clean = false
             s.confirming_dup = false
             s.pending_uninstall_idx = Option.None
+            s.pending_remove_ext_idx = Option.None
         }
         Msg.ScanAll => {
+            // Fast sub-second scans go to `fast_tx` so Extensions, Network & Security finish immediately!
+            if !s.ext_scanning {
+                s.ext_scanning = true
+                dispatch_fast(mut s, fast_tx, Job.ScanExtensions { home: s.home.clone(), db_path: s.db_path.clone(), record: true })
+            }
+            if !s.net_in_flight {
+                s.net_in_flight = true
+                dispatch_fast(mut s, fast_tx, Job.ScanNetwork { db_path: s.db_path.clone() })
+            }
+            if !s.audit_scanning {
+                s.audit_scanning = true
+                dispatch_fast(mut s, fast_tx, Job.ScanAudit { home: s.home.clone(), db_path: s.db_path.clone() })
+            }
+            // Heavy disk crawls go to `heavy_tx` in parallel
             if !s.clean_scanning {
                 s.clean_scanning = true
                 dispatch_heavy(mut s, heavy_tx, Job.ScanClean { home: s.home.clone(), dev_only: false })
@@ -815,19 +915,7 @@ priv fn on_msg(
                 s.apps_scanning = true
                 dispatch_heavy(mut s, heavy_tx, Job.ScanApps { home: s.home.clone(), sort_mode: s.apps_sort })
             }
-            if !s.ext_scanning {
-                s.ext_scanning = true
-                dispatch_heavy(mut s, heavy_tx, Job.ScanExtensions { home: s.home.clone(), db_path: s.db_path.clone(), record: true })
-            }
-            if !s.net_in_flight {
-                s.net_in_flight = true
-                dispatch_fast(mut s, fast_tx, Job.ScanNetwork { db_path: s.db_path.clone() })
-            }
-            if !s.audit_scanning {
-                s.audit_scanning = true
-                dispatch_heavy(mut s, heavy_tx, Job.ScanAudit { home: s.home.clone(), db_path: s.db_path.clone() })
-            }
-            s.banner = "Scanning caches, apps, browser extensions, network, and security posture in background…"
+            s.banner = "Scanning in background…"
             s.banner_is_error = false
         }
         Msg.DismissFDA => { s.dismissed_fda = true }
@@ -1041,7 +1129,8 @@ priv fn on_msg(
         Msg.ScanExtensions => {
             if !s.ext_scanning {
                 s.ext_scanning = true
-                dispatch_heavy(mut s, heavy_tx, Job.ScanExtensions { home: s.home.clone(), db_path: s.db_path.clone(), record: true })
+                s.pending_remove_ext_idx = Option.None
+                dispatch_fast(mut s, fast_tx, Job.ScanExtensions { home: s.home.clone(), db_path: s.db_path.clone(), record: true })
             }
         }
         Msg.SetExtFacet { f } => { s.ext_facet = if s.ext_facet == f { 0u8 } else { f } }
@@ -1061,7 +1150,29 @@ priv fn on_msg(
                     core.save_review_decision(s.db_path, ex.id, "browser_extension", "${ex.name} (${ex.browser})", "reviewed", ex.content_hash, "Reviewed by user")
                 }
                 s.ext_scanning = true
-                dispatch_heavy(mut s, heavy_tx, Job.ScanExtensions { home: s.home.clone(), db_path: s.db_path.clone(), record: false })
+                dispatch_fast(mut s, fast_tx, Job.ScanExtensions { home: s.home.clone(), db_path: s.db_path.clone(), record: false })
+            }
+        }
+        Msg.RequestRemoveExt { idx } => {
+            if idx < s.extensions.len() {
+                s.pending_remove_ext_idx = Option.Some(idx)
+            }
+        }
+        Msg.CancelRemoveExt => { s.pending_remove_ext_idx = Option.None }
+        Msg.ConfirmRemoveExt => {
+            if s.pending_remove_ext_idx is Option.Some(idx) {
+                if idx < s.extensions.len() {
+                    let target = s.extensions[idx].clone()
+                    s.pending_remove_ext_idx = Option.None
+                    s.banner = "Removing ${target.name} (${target.browser})…"
+                    s.banner_is_error = false
+                    dispatch_heavy(mut s, heavy_tx, Job.ExecRemoveExt {
+                        ext: move target,
+                        home: s.home.clone(),
+                        db_path: s.db_path.clone(),
+                        user: s.user.clone(),
+                    })
+                }
             }
         }
         Msg.CopyExtReport => {
@@ -1118,7 +1229,7 @@ priv fn on_msg(
         Msg.ScanAudit => {
             if !s.audit_scanning {
                 s.audit_scanning = true
-                dispatch_heavy(mut s, heavy_tx, Job.ScanAudit { home: s.home.clone(), db_path: s.db_path.clone() })
+                dispatch_fast(mut s, fast_tx, Job.ScanAudit { home: s.home.clone(), db_path: s.db_path.clone() })
             }
         }
         Msg.SetAuditFacet { f } => { s.audit_facet = if s.audit_facet == f { 0u8 } else { f } }
@@ -1177,32 +1288,32 @@ priv fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     let sec_lbl = v.style(style_text(11.0, C_TERTIARY, ui.FACE_SEMIBOLD))
 
     v.row("root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, style: root_st }) { mut v =>
-        // Left Sidebar (220pt — exact 1-to-1 with `ContentView.Sidebar`, no numbers!)
-        v.col("sidebar", ui.Box { w: ui.Sizing.Fixed { pt: 220.0 }, h: ui.Sizing.Fill, gap: 4.0, style: side_st }) { mut v =>
-            draw_nav_row(mut v, "nav_ov", "gauge.with.dots.needle.33percent", "Overview", "", C_SECONDARY, Pane.Overview, s.pane)
+        // Left Sidebar (232pt — exact 1-to-1 with `ContentView.Sidebar`, clean single-line footer!)
+        v.col("sidebar", ui.Box { w: ui.Sizing.Fixed { pt: 232.0 }, h: ui.Sizing.Fill, gap: 4.0, style: side_st }) { mut v =>
+            draw_nav_row(mut v, "nav_ov", "gauge.with.dots.needle.33percent", "Overview", "", C_SECONDARY, false, Pane.Overview, s.pane)
 
             v.spacer("sp_s1", ui.Sizing.Fixed { pt: 1.0 }, ui.Sizing.Fixed { pt: 10.0 })
             v.text("sec_cl", "  Cleanup", sec_lbl)
-            let cl_badge = if s.clean_scanning { "…" } else if s.clean_scanned && !s.clean_items.is_empty() { core.format_bytes(total_clean_bytes(s)) } else { "" }
-            draw_nav_row(mut v, "nav_cl", "sparkles", "Clean", cl_badge, C_SECONDARY, Pane.Clean, s.pane)
-            let dup_badge = if s.dup_scanning { "…" } else if s.dup_scanned && !s.dup_groups.is_empty() { core.format_bytes(total_dup_wasted(s)) } else { "" }
-            draw_nav_row(mut v, "nav_du", "square.on.square", "Duplicates", dup_badge, C_SECONDARY, Pane.Duplicates, s.pane)
-            let app_badge = if s.apps_scanning { "…" } else if s.apps_scanned && !s.apps.is_empty() { "${count_unused_apps(s)} unused" } else { "" }
-            draw_nav_row(mut v, "nav_ap", "square.grid.2x2", "Apps", app_badge, C_SECONDARY, Pane.Apps, s.pane)
+            let cl_badge = if s.clean_scanned && !s.clean_items.is_empty() { core.format_bytes(total_clean_bytes(s)) } else { "" }
+            draw_nav_row(mut v, "nav_cl", "sparkles", "Clean", cl_badge, C_SECONDARY, s.clean_scanning, Pane.Clean, s.pane)
+            let dup_badge = if s.dup_scanned && !s.dup_groups.is_empty() { core.format_bytes(total_dup_wasted(s)) } else { "" }
+            draw_nav_row(mut v, "nav_du", "square.on.square", "Duplicates", dup_badge, C_SECONDARY, s.dup_scanning, Pane.Duplicates, s.pane)
+            let app_badge = if s.apps_scanned && !s.apps.is_empty() { "${count_unused_apps(s)} unused" } else { "" }
+            draw_nav_row(mut v, "nav_ap", "square.grid.2x2", "Apps", app_badge, C_SECONDARY, s.apps_scanning, Pane.Apps, s.pane)
 
             v.spacer("sp_s2", ui.Sizing.Fixed { pt: 1.0 }, ui.Sizing.Fixed { pt: 10.0 })
             v.text("sec_pr", "  Protection", sec_lbl)
             let ad_badge = if s.posture.hosts_installed { "on" } else { "" }
-            draw_nav_row(mut v, "nav_ad", "hand.raised", "Ads & Pop-ups", ad_badge, C_GREEN, Pane.AdBlock, s.pane)
+            draw_nav_row(mut v, "nav_ad", "hand.raised", "Ads & Pop-ups", ad_badge, C_GREEN, false, Pane.AdBlock, s.pane)
 
             let ext_hi = count_ext_high(s)
             let ext_ch = count_ext_changed(s)
-            let ext_badge = if s.ext_scanning { "…" } else if !s.ext_scanned { "" } else if ext_hi > 0 { "${ext_hi} high" } else if ext_ch > 0 { "${ext_ch} changed" } else { "${s.extensions.len()}" }
+            let ext_badge = if !s.ext_scanned { "" } else if ext_hi > 0 { "${ext_hi} high" } else if ext_ch > 0 { "${ext_ch} changed" } else { "${s.extensions.len()}" }
             let ext_bcol = if ext_hi > 0 { C_RED } else if ext_ch > 0 { C_BLUE } else { C_SECONDARY }
-            draw_nav_row(mut v, "nav_ex", "puzzlepiece.extension", "Extensions", ext_badge, ext_bcol, Pane.Extensions, s.pane)
+            draw_nav_row(mut v, "nav_ex", "puzzlepiece.extension", "Extensions", ext_badge, ext_bcol, s.ext_scanning, Pane.Extensions, s.pane)
 
             let net_badge = if s.net_live { "live" } else { "" }
-            draw_nav_row(mut v, "nav_nw", "point.3.connected.trianglepath.dotted", "Network", net_badge, C_GREEN, Pane.Network, s.pane)
+            draw_nav_row(mut v, "nav_nw", "point.3.connected.trianglepath.dotted", "Network", net_badge, C_GREEN, s.net_in_flight && !s.net_live, Pane.Network, s.pane)
 
             let aud_hi: u64 = 0
             let aud_md: u64 = 0
@@ -1212,27 +1323,39 @@ priv fn draw_app(s: AppState, mut v: ui.View<Msg>) {
                     else if f.severity is core.RiskLevel.Medium { aud_md = aud_md + 1 }
                 }
             }
-            let aud_badge = if s.audit_scanning { "…" } else if !s.audit_scanned { "" } else if aud_hi > 0 { "${aud_hi} high" } else if aud_md > 0 { "${aud_md} review" } else { "clear" }
+            let aud_badge = if !s.audit_scanned { "" } else if aud_hi > 0 { "${aud_hi} high" } else if aud_md > 0 { "${aud_md} review" } else { "clear" }
             let aud_bcol = if aud_hi > 0 { C_RED } else if aud_md > 0 { C_ORANGE } else { C_GREEN }
-            draw_nav_row(mut v, "nav_au", "shield.lefthalf.filled", "Security", aud_badge, aud_bcol, Pane.Audit, s.pane)
+            draw_nav_row(mut v, "nav_au", "shield.lefthalf.filled", "Security", aud_badge, aud_bcol, s.audit_scanning, Pane.Audit, s.pane)
 
             v.spacer("sp_fill", ui.Sizing.Fixed { pt: 1.0 }, ui.Sizing.Fill)
 
-            let foot_st = v.style(style_text(11.5, C_SECONDARY))
-            v.row("side_foot", ui.Box { w: ui.Sizing.Fill, gap: 8.0, align: ui.Align.Center }) { mut v =>
+            let foot_st = v.style(style_text(11.0, C_SECONDARY))
+            v.row("side_foot", ui.Box { w: ui.Sizing.Fill, gap: 7.0, align: ui.Align.Center }) { mut v =>
                 if !s.logo_img.is_none() {
                     let b_st = v.style(ui.Style { radius: 4.5 })
                     v.image_styled("sf_logo", ui.Size { w: 18.0, h: 18.0 }, s.logo_img, b_st)
                 }
-                v.text("sf_tx", "Runs locally, on demand", foot_st)
+                v.text("sf_tx", "Local · on demand", foot_st)
                 v.spacer("sf_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
                 draw_icon_btn(mut v, "sf_gear", "gearshape", if s.pane is Pane.Settings { C_TEXT } else { C_SECONDARY }, Msg.SelectPane { pane: Pane.Settings })
             }
         }
 
-        // Right Content Area
-        v.scroll("content", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, style: main_st }) { mut v =>
+        // Right Content Area — unique scroll key per pane so switching panes ALWAYS starts cleanly at y=0!
+        let scroll_key = match s.pane {
+            Pane.Overview => "sc_ov",
+            Pane.Clean => "sc_cl",
+            Pane.Duplicates => "sc_du",
+            Pane.Apps => "sc_ap",
+            Pane.AdBlock => "sc_ad",
+            Pane.Extensions => "sc_ex",
+            Pane.Network => "sc_nw",
+            Pane.Audit => "sc_au",
+            Pane.Settings => "sc_st",
+        }
+        v.scroll(scroll_key, ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, style: main_st }) { mut v =>
             v.col("pane_col", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, gap: 12.0 }) { mut v =>
+                draw_purge_sweep_banner(s, mut v)
                 if !s.banner.is_empty() {
                     let b_st = v.style(style_callout(if s.banner_is_error { C_RED } else { C_BORDER }))
                     let txt_st = v.style(style_text(12.5, if s.banner_is_error { C_RED } else { C_TEXT }, ui.FACE_MEDIUM))
@@ -1261,7 +1384,7 @@ priv fn draw_app(s: AppState, mut v: ui.View<Msg>) {
 }
 
 /// Full-row clickable sidebar nav item (`v.on_click` is the FIRST statement INSIDE `v.row`!).
-priv fn draw_nav_row(mut v: ui.View<Msg>, key: str, symbol: str, label: str, badge: str, badge_color: ui.Color, target: Pane, current: Pane) {
+priv fn draw_nav_row(mut v: ui.View<Msg>, key: str, symbol: str, label: str, badge: str, badge_color: ui.Color, spinning: bool, target: Pane, current: Pane) {
     let active = target == current
     let st = v.style(style_nav(active))
     let lbl_st = v.style(ui.Style {
@@ -1292,7 +1415,9 @@ priv fn draw_nav_row(mut v: ui.View<Msg>, key: str, symbol: str, label: str, bad
         )
         v.text("${key}_tx", label, lbl_st)
         v.spacer("${key}_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
-        if !badge.is_empty() {
+        if spinning {
+            draw_scan_sweep(mut v, "${key}_sw", 12.0, C_SECONDARY)
+        } else if !badge.is_empty() {
             v.text("${key}_bd", badge, bdg_st)
         }
     }
@@ -1326,13 +1451,30 @@ priv fn run_cli(subcmd: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proc
         return 0u8
     }
     if subcmd == "apps" {
+        let now_s = core.now_seconds()
         let apps = core.scan_apps(home)
-        write_line("BigMac (apps): ${apps.len()} installed")
+        let unused_n: u64 = 0
+        let sup_total: u64 = 0
+        for a in apps {
+            if core.app_is_unused(a, now_s, 90) { unused_n = unused_n + 1 }
+            sup_total = sup_total + a.leftover_bytes
+        }
+        write_line("BigMac (apps): ${apps.len()} installed · ${unused_n} unused (90d+) · support ${core.format_bytes(sup_total)}")
         let i: u64 = 0
-        while i < apps.len() && i < 30 {
+        while i < apps.len() && i < 40 {
             let a = apps[i]
             let adm = if a.needs_admin { " [admin]" } else { "" }
-            write_line("  ${core.format_bytes(a.size_bytes)}  ${a.name} ${a.version}${adm} (${a.leftovers.len()} leftovers, ${a.launch_items.len()} launch items)")
+            let state = if a.is_running {
+                " [RUNNING]"
+            } else if core.app_is_unused(a, now_s, 90) {
+                " [UNUSED]"
+            } else if a.last_used_s == 0 {
+                " [no-mdls]"
+            } else {
+                ""
+            }
+            let sup = if a.leftover_bytes > 0 { " +${core.format_bytes(a.leftover_bytes)}" } else { "" }
+            write_line("  ${core.format_bytes(a.size_bytes)}${sup}  ${a.name} ${a.version}${adm}${state} (${a.leftovers.len()} leftovers)")
             i = i + 1
         }
         return 0u8
@@ -1367,8 +1509,22 @@ priv fn run_cli(subcmd: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     1u8
 }
 
-priv fn load_rgba_asset(rel_name: str, w: u64, h: u64) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Env } {
-    let expected = w * h * 4u64
+priv fn upload_sprite_pack(mut win: ui.Window, bytes: Vec<u8>, w: u64, h: u64, frames: u64) -> Vec<ui.ImageId> needs { ui.WindowHost } {
+    let out: Vec<ui.ImageId> = []
+    let frame_sz = w * h * 4u64
+    if bytes.len() < frame_sz * frames { return out }
+    let i: u64 = 0
+    while i < frames {
+        let start = i * frame_sz
+        let end = start + frame_sz
+        let sl = bytes.view_of()[start..end]
+        out.push(win.upload_image(sl, w, h))
+        i = i + 1
+    }
+    out
+}
+
+priv fn load_raw_asset(rel_name: str, expected_bytes: u64) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Env } {
     let candidates: Vec<str> = []
     if std.sys.Env.var("BIGMAC_ASSETS_DIR") is Option.Some(dir) {
         if !dir.is_empty() { candidates.push("${dir}/${rel_name}") }
@@ -1388,7 +1544,7 @@ priv fn load_rgba_asset(rel_name: str, w: u64, h: u64) -> Option<Vec<u8>> needs 
     candidates.push("../assets/${rel_name}")
     for p in candidates {
         let bytes = try { std.sys.Fs.read(p)? } catch { std.sys.IoError { .. } => continue }
-        if bytes.len() == expected { return Option.Some(move bytes) }
+        if bytes.len() == expected_bytes { return Option.Some(move bytes) }
     }
     Option.None
 }
@@ -1457,6 +1613,9 @@ priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std
                     if s.in_flight > 0 {
                         r.sh.every("worker_poll", std.time.Duration { ns: 50000000i64 }, Msg.PollResults)
                     }
+                    if s.burger_playing || s.purge_playing {
+                        r.sh.every("anim_tick", std.time.Duration { ns: 42000000i64 }, Msg.AnimTick)
+                    }
                     r.reconcile_windows()
                     if !opened {
                         if !r.is_open(ui.app.MAIN) {
@@ -1465,15 +1624,27 @@ priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std
                             break
                         }
                         opened = true
-                        let logo_bytes = load_rgba_asset("app_icon.rgba", 256u64, 256u64)
-                        let relief_bytes = load_rgba_asset("burger_relief.rgba", 256u64, 256u64)
+                        let logo_bytes = load_raw_asset("app_icon.rgba", 128u64 * 128u64 * 4u64)
+                        let relief_pack = load_raw_asset("burger_relief_24.rgba", 128u64 * 128u64 * 4u64 * 24u64)
+                        let purge_pack = load_raw_asset("purge_sweep_24.rgba", 480u64 * 136u64 * 4u64 * 24u64)
+                        let ec_bytes = load_raw_asset("empty_clean.rgba", 220u64 * 124u64 * 4u64)
+                        let ed_bytes = load_raw_asset("empty_duplicates.rgba", 220u64 * 124u64 * 4u64)
+                        let en_bytes = load_raw_asset("empty_network.rgba", 240u64 * 124u64 * 4u64)
+                        let es_bytes = load_raw_asset("empty_security.rgba", 220u64 * 124u64 * 4u64)
                         let _ = r.with_window(ui.app.MAIN, |mut win| {
                             if logo_bytes is Option.Some(lb) {
-                                s.logo_img = win.upload_image(lb.view_of(), 256u64, 256u64)
+                                s.logo_img = win.upload_image(lb.view_of(), 128u64, 128u64)
                             }
-                            if relief_bytes is Option.Some(rb) {
-                                s.burger_img = win.upload_image(rb.view_of(), 256u64, 256u64)
+                            if relief_pack is Option.Some(rp) {
+                                s.burger_frames = upload_sprite_pack(mut win, rp, 128u64, 128u64, 24u64)
                             }
+                            if purge_pack is Option.Some(pp) {
+                                s.purge_frames = upload_sprite_pack(mut win, pp, 480u64, 136u64, 24u64)
+                            }
+                            if ec_bytes is Option.Some(b) { s.empty_clean_img = win.upload_image(b.view_of(), 220u64, 124u64) }
+                            if ed_bytes is Option.Some(b) { s.empty_dup_img = win.upload_image(b.view_of(), 220u64, 124u64) }
+                            if en_bytes is Option.Some(b) { s.empty_net_img = win.upload_image(b.view_of(), 240u64, 124u64) }
+                            if es_bytes is Option.Some(b) { s.empty_sec_img = win.upload_image(b.view_of(), 220u64, 124u64) }
                         })
                     }
                     let pump = r.begin_pre_shell()

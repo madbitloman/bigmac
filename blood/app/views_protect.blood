@@ -73,6 +73,7 @@ pub fn draw_extensions(s: AppState, mut v: ui.View<Msg>) {
     let card = v.style(style_card())
     let prim = v.style(style_btn_primary())
     let ghost = v.style(style_btn_ghost())
+    let danger = v.style(style_btn_danger())
     let sub = v.style(style_text(12.0, C_SECONDARY))
 
     let high_n = count_ext_high(s)
@@ -97,13 +98,39 @@ pub fn draw_extensions(s: AppState, mut v: ui.View<Msg>) {
         v.button_styled("ex_sc", if s.ext_scanning { "Scanning…" } else { "Scan" }, prim, Msg.ScanExtensions)
     }
 
+    // Inline Remove Extension Confirmation Panel
+    if s.pending_remove_ext_idx is Option.Some(idx) {
+        if idx < s.extensions.len() {
+            let target = s.extensions[idx]
+            let warn_st = v.style(style_callout(C_RED))
+            let wt = v.style(style_text(14.5, C_TEXT, ui.FACE_SEMIBOLD))
+            let body = v.style(style_text(12.5, C_TEXT))
+            let mono_p = v.style(style_text(11.5, C_TERTIARY, ui.FACE_MONO))
+            v.col("ex_conf", ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: warn_st }) { mut v =>
+                v.text("exc_t", "Remove ${target.name} (${target.browser})?", wt)
+                v.text("exc_p", core.tilde_path(target.remove_path, s.home), mono_p)
+                v.text("exc_m", "Moves the extension directory and its local extension settings reversibly to the Trash. Quit and reopen ${target.browser} if it is running.", body)
+                v.row("exc_btns", ui.Box { w: ui.Sizing.Fill, gap: 8.0 }) { mut v =>
+                    v.spacer("exc_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                    v.button_styled("exc_no", "Cancel", ghost, Msg.CancelRemoveExt)
+                    v.button_styled("exc_yes", "Move Extension to Trash", danger, Msg.ConfirmRemoveExt)
+                }
+            }
+        }
+    }
+
     if !s.ext_scanned {
         v.col("ex_empty", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: card }) { mut v =>
-            v.icon("ex_eic", "puzzlepiece.extension", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_SECONDARY } })
+            v.icon("ex_eic", "puzzlepiece.extension", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: if s.ext_scanning { C_ACCENT } else { C_SECONDARY } } })
             let et = v.style(style_text(15.0, C_TEXT, ui.FACE_SEMIBOLD))
-            v.text("ex_et", "No browser extensions scanned yet", et)
-            v.text("ex_es", "Scans Chrome, Brave, Arc, Edge, Vivaldi, Opera, Firefox and Safari manifests + JavaScript and tracks permission drift in SQLite.", sub)
-            v.button_styled("ex_escan", "Scan", prim, Msg.ScanExtensions)
+            if s.ext_scanning {
+                v.text("ex_et", "Scanning browser extensions…", et)
+                v.text("ex_es", "Inspecting Chrome, Opera, Brave, Arc, Edge, Vivaldi, Firefox and Safari manifests and scripts.", sub)
+            } else {
+                v.text("ex_et", "No browser extensions scanned yet", et)
+                v.text("ex_es", "Scans Chrome, Brave, Arc, Edge, Vivaldi, Opera, Firefox and Safari manifests + JavaScript and tracks permission drift in SQLite.", sub)
+                v.button_styled("ex_escan", "Scan", prim, Msg.ScanExtensions)
+            }
         }
         return
     }
@@ -166,6 +193,12 @@ pub fn draw_extensions(s: AppState, mut v: ui.View<Msg>) {
                         if ex.source == "Sideloaded" { v.text("exsl_${i}", "Sideloaded", tag_sl) }
                         draw_pill_dot(mut v, "exp_${i}", if ex.reviewed { "Reviewed" } else { core.risk_label(eff) }, risk_color(eff))
                         v.button_styled("exrv_${i}", if ex.reviewed { "Unreview" } else { "Mark reviewed" }, ghost, Msg.ToggleExtReviewed { idx: i })
+                        if ex.removable {
+                            draw_icon_btn(mut v, "exfd_${i}", "folder", C_SECONDARY, Msg.RevealInFinder { path: ex.remove_path.clone() })
+                            draw_icon_btn(mut v, "exrm_${i}", "trash", C_RED, Msg.RequestRemoveExt { idx: i })
+                        } else if ex.browser == "Safari" {
+                            draw_icon_btn(mut v, "exsf_${i}", "gearshape", C_SECONDARY, Msg.OpenSafariExtensions)
+                        }
                         draw_icon_btn(mut v, "exop_${i}", "arrow.up.right.square", C_SECONDARY, Msg.OpenBrowser { browser: ex.browser.clone() })
                     }
                     if is_exp {
@@ -311,9 +344,15 @@ pub fn draw_network(s: AppState, mut v: ui.View<Msg>) {
     }
 
     // Sockets Table Card
-    v.col("nw_list", ui.Box { w: ui.Sizing.Fill, gap: 3.0, style: card }) { mut v =>
+    v.col("nw_list", ui.Box { w: ui.Sizing.Fill, gap: 6.0, style: card }) { mut v =>
         if !s.net_scanned {
-            v.text("nw_e", "Click Snapshot or Watch Live to inspect active network connections.", sub)
+            v.col("nw_emp", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center }) { mut v =>
+                if !s.empty_net_img.is_none() {
+                    let art_st = v.style(ui.Style { radius: 8.0, border: Option.Some(C_BORDER), border_w: 1.0 })
+                    v.image_styled("nw_eart", ui.Size { w: 240.0, h: 124.0 }, s.empty_net_img, art_st)
+                }
+                v.text("nw_e", if s.net_in_flight { "Scanning active network connections…" } else { "Click Snapshot or Watch Live to inspect active network connections." }, sub)
+            }
         } else {
             let name_st = v.style(style_text(13.0, C_TEXT, ui.FACE_MEDIUM))
             let shown: u64 = 0
@@ -411,11 +450,23 @@ pub fn draw_audit(s: AppState, mut v: ui.View<Msg>) {
 
     if !s.audit_scanned {
         v.col("au_empty", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: card }) { mut v =>
-            v.icon("au_eic", "shield.lefthalf.filled", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_SECONDARY } })
+            if !s.empty_sec_img.is_none() {
+                v.image("au_eart", ui.Size { w: 220.0, h: 124.0 }, s.empty_sec_img)
+            } else {
+                v.icon("au_eic", "shield.lefthalf.filled", ui.Size { w: 28.0, h: 28.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: if s.audit_scanning { C_ACCENT } else { C_SECONDARY } } })
+            }
             let et = v.style(style_text(15.0, C_TEXT, ui.FACE_SEMIBOLD))
-            v.text("au_et", "No audit yet", et)
-            v.text("au_es", "A read-only sweep for persistence, firewall posture, credential exposure, and browser extensions.", sub)
-            v.button_styled("au_escan", "Run audit", prim, Msg.ScanAudit)
+            if s.audit_scanning {
+                v.row("au_esw", ui.Box { w: ui.Sizing.Hug, gap: 8.0, align: ui.Align.Center }) { mut v =>
+                    draw_scan_sweep(mut v, "au_eswi", 14.0, C_ACCENT)
+                    v.text("au_et", "Running security audit…", et)
+                }
+                v.text("au_es", "Checking persistence items, firewall posture, SSH/AWS credentials, and browser extensions.", sub)
+            } else {
+                v.text("au_et", "No audit yet", et)
+                v.text("au_es", "A read-only sweep for persistence, firewall posture, credential exposure, and browser extensions.", sub)
+                v.button_styled("au_escan", "Run audit", prim, Msg.ScanAudit)
+            }
         }
         return
     }
@@ -509,9 +560,9 @@ pub fn draw_settings(s: AppState, mut v: ui.View<Msg>) {
         v.button_styled("dg_cl", "Clear Logs", danger, Msg.ClearErrorLogs)
     }
 
-    // Permissions & About Card
+    // Permissions & About Card (explicit gap: 10.0 so `Not granted` pill never touches button!)
     v.col("dg_perm", ui.Box { w: ui.Sizing.Fill, gap: 10.0, style: card }) { mut v =>
-        v.row("dgp_h", ui.Box { w: ui.Sizing.Fill, align: ui.Align.Center }) { mut v =>
+        v.row("dgp_h", ui.Box { w: ui.Sizing.Fill, gap: 12.0, align: ui.Align.Center }) { mut v =>
             v.text("dgp_t", "Full Disk Access", ct)
             v.spacer("dgp_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
             draw_pill_dot(mut v, "dgp_p", if s.has_fda { "Granted" } else { "Not granted" }, if s.has_fda { C_GREEN } else { C_ORANGE })

@@ -391,3 +391,54 @@ pub fn draw_icon_btn(mut v: ui.View<Msg>, key: str, symbol: str, tint: ui.Color,
         )
     }
 }
+
+/// Minimal monochrome rotating scan arc (`ScanSweepBadge` from `Motion.swift`), animated live on GPU!
+pub fn draw_scan_sweep(mut v: ui.View<Msg>, key: str, size: f32 = 13.0, tint: ui.Color = C_SECONDARY) {
+    v.canvas(key, ui.Size { w: size, h: size }) { mut ctx, t =>
+        let cx = size * 0.5
+        let cy = size * 0.5
+        let r = (size - 3.0) * 0.5
+        let track = ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.srgb(255u8, 255u8, 255u8, 0.16) }
+        let arc_st = ui.canvas.StrokeStyle { width: 1.6, ink: tint }
+        ctx.arc(ui.canvas.Pt.new(cx, cy), r, 0.0, 6.28318, track)
+        let a0 = (t.seconds() * 7.4).to_f32()
+        ctx.arc(ui.canvas.Pt.new(cx, cy), r, a0, a0 + 1.9, arc_st)
+    }
+}
+
+/// Plays the 24-frame Bloodshot halftone sector-sweep animation whenever items are trashed, cleaned, or uninstalled!
+pub fn draw_purge_sweep_banner(s: AppState, mut v: ui.View<Msg>) {
+    if s.purge_summary.is_empty() { return }
+    let wrap_st = v.style(ui.Style {
+        bg: Option.Some(C_CARD),
+        radius: 10.0,
+        border: Option.Some(C_BORDER),
+        border_w: 1.0,
+    })
+    let strip_st = v.style(ui.Style {
+        bg: Option.Some(ui.Color.srgb(9u8, 10u8, 12u8, 1.0)),
+        radius: 10.0,
+    })
+    let bar_st = v.style(ui.Style { pad: pad_xy(12.0, 10.0) })
+    let txt_st = v.style(style_text(12.0, C_TEXT, ui.FACE_MEDIUM))
+    let ghost = v.style(style_btn_ghost())
+
+    let vw = v.width()
+    let img_w = vw - 232.0 - 44.0 - 4.0
+    let safe_w = if img_w < 360.0 { 360.0 } else if img_w > 980.0 { 980.0 } else { img_w }
+
+    v.col("purge_banner", ui.Box { w: ui.Sizing.Fill, gap: 0.0, style: wrap_st }) { mut v =>
+        if !s.purge_frames.is_empty() {
+            let fi = if s.purge_frame < s.purge_frames.len() { s.purge_frame } else { s.purge_frames.len() - 1 }
+            v.image_styled("pb_anim", ui.Size { w: safe_w, h: 136.0 }, s.purge_frames[fi], strip_st)
+        }
+        v.row("pb_bar", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: bar_st }) { mut v =>
+            v.icon("pb_ic", "checkmark.circle.fill", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_GREEN } })
+            v.text("pb_tx", s.purge_summary, txt_st)
+            v.spacer("pb_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+            v.button_styled("pb_rep", "Replay", ghost, Msg.ReplayPurgeSweep)
+            v.button_styled("pb_tr", "Open Trash", ghost, Msg.OpenTrash)
+            v.button_styled("pb_dis", "Dismiss", ghost, Msg.DismissPurgeSweep)
+        }
+    }
+}

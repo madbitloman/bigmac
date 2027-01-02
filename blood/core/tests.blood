@@ -219,3 +219,95 @@ test "escape-aware JSON parsing, simulator shutdown check, numeric ext versions,
         assert scanned[0].version == "10.0"
     }
 }
+
+test "opera extension top-level name, locale resolution, and reversible Trash removal" {
+    let opera_manifest = "{\"developer\":{\"name\":\"Opera Software\"},\"manifest_version\":3,\"name\":\"Rich Hints Agent\",\"version\":\"1.4.5\",\"permissions\":[\"storage\"]}"
+    assert extract_top_level_json_str(opera_manifest, "name") == "Rich Hints Agent"
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bigmac-blood-opera-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let db = "${tmp.path()}/bigmac.sqlite"
+        let trash = "${tmp.path()}/.Trash"
+        std.sys.Fs.make_dir_all(trash)?
+
+        // Simulate Opera extension with nested developer.name + __MSG_extName__ locale + Local Extension Settings
+        let prof = "${tmp.path()}/Library/Application Support/com.operasoftware.Opera/Default"
+        let ext_root = "${prof}/Extensions/enegjkbbakeegngfapepobipndnebkdk"
+        let ver_dir = "${ext_root}/1.4.5_0"
+        let loc_dir = "${ver_dir}/_locales/en"
+        let settings_dir = "${prof}/Local Extension Settings/enegjkbbakeegngfapepobipndnebkdk"
+        std.sys.Fs.make_dir_all(loc_dir)?
+        std.sys.Fs.make_dir_all(settings_dir)?
+        std.sys.Fs.write("${ver_dir}/manifest.json", std.bytes.of_str("{\"developer\":{\"name\":\"Opera Software\"},\"manifest_version\":3,\"name\":\"__MSG_extName__\",\"version\":\"1.4.5\",\"permissions\":[\"storage\"]}"))?
+        std.sys.Fs.write("${loc_dir}/messages.json", std.bytes.of_str("{\"extName\":{\"message\":\"Opera Rich Hints\"}}"))?
+        std.sys.Fs.write("${settings_dir}/CURRENT", std.bytes.of_str("0001"))?
+
+        let scanned = scan_browser_extensions(tmp.path(), db, false)
+        assert scanned.len() == 1
+        assert scanned[0].browser == "Opera"
+        assert scanned[0].name == "Opera Rich Hints"
+        assert scanned[0].removable
+        assert scanned[0].remove_path == ext_root
+
+        // Remove Opera extension -> both ext_root and Local Extension Settings move reversibly to Trash
+        let res = remove_browser_extension(scanned[0], tmp.path(), db, "tester")
+        assert res.error.is_empty()
+        assert res.removed_count == 2
+        assert !path_exists(ext_root)
+        assert !path_exists(settings_dir)
+
+        // Follow-up scan confirms extension is gone
+        let after = scan_browser_extensions(tmp.path(), db, false)
+        assert after.len() == 0
+
+        // Bundled Safari extension must refuse deletion cleanly
+        let safari_ext = scanned[0].clone()
+        safari_ext.browser = "Safari"
+        safari_ext.removable = false
+        let sres = remove_browser_extension(safari_ext, tmp.path(), db, "tester")
+        assert !sres.error.is_empty()
+        assert sres.removed_count == 0
+    }
+}
+
+test "spotlight UTC date parsing and app unused classification" {
+    assert parse_spotlight_date_utc("2026-06-15 12:30:45 +0000") == 1781526645
+    assert parse_spotlight_date_utc("(null)") == 0
+    assert parse_spotlight_date_utc("NONE") == 0
+    assert parse_spotlight_date_utc("") == 0
+
+    let now_s: i64 = 1790000000
+    // 1. Running app is NEVER unused even if Spotlight last_used_s is old
+    let running_old = AppEntry {
+        path: "/Applications/Blender.app",
+        name: "Blender",
+        bundle_id: "org.blenderfoundation.blender",
+        version: "5.1.1",
+        size_bytes: 900000000u64,
+        last_used_s: now_s - 200 * 86400,
+        is_running: true,
+        is_apple: false,
+        needs_admin: false,
+        leftovers: [],
+        leftover_bytes: 0u64,
+        launch_items: [],
+    }
+    assert !app_is_unused(running_old, now_s, 90)
+
+    // 2. App with unknown Spotlight date (0) is NEVER falsely marked unused
+    let unknown_date = running_old.clone()
+    unknown_date.is_running = false
+    unknown_date.last_used_s = 0
+    assert !app_is_unused(unknown_date, now_s, 90)
+
+    // 3. Recently used app (10 days ago) is not unused
+    let recent_app = unknown_date.clone()
+    recent_app.last_used_s = now_s - 10 * 86400
+    assert !app_is_unused(recent_app, now_s, 90)
+
+    // 4. Not running and last used 120 days ago IS unused for 90-day threshold
+    let stale_app = unknown_date.clone()
+    stale_app.last_used_s = now_s - 120 * 86400
+    assert app_is_unused(stale_app, now_s, 90)
+}

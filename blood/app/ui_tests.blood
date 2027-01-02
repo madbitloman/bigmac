@@ -1,0 +1,78 @@
+namespace app
+
+test "all 9 panes render cleanly in headless View across idle, scanning, and confirmation states" {
+    provide { std.sys.Host } {
+        let s = initial_state()
+        let panes: Vec<Pane> = [
+            Pane.Overview,
+            Pane.Clean,
+            Pane.Duplicates,
+            Pane.Apps,
+            Pane.AdBlock,
+            Pane.Extensions,
+            Pane.Network,
+            Pane.Audit,
+            Pane.Settings,
+        ]
+        // 1. Every pane renders non-empty tree in initial idle state
+        for p in panes {
+            s.pane = p
+            let v = ui.View.new<Msg>(2048u64, 1180.0, 780.0)
+            draw_app(s, mut v)
+            assert v.node_count() > 20
+        }
+
+        // 2. Scanning states render cleanly without panicking or showing empty-state CTA
+        s.clean_scanning = true
+        s.dup_scanning = true
+        s.apps_scanning = true
+        s.ext_scanning = true
+        s.audit_scanning = true
+        s.net_in_flight = true
+        for p in panes {
+            s.pane = p
+            let v = ui.View.new<Msg>(2048u64, 1180.0, 780.0)
+            draw_app(s, mut v)
+            assert v.node_count() > 20
+        }
+
+        // 3. Extensions pane with removable Opera extension + confirmation banner renders cleanly
+        s.ext_scanning = false
+        s.ext_scanned = true
+        s.extensions = [core.ExtensionEntry {
+            id: "browser:Opera:Default:enegjkbbakeegngfapepobipndnebkdk",
+            ext_id: "enegjkbbakeegngfapepobipndnebkdk",
+            browser: "Opera",
+            profile: "Default",
+            name: "Opera Rich Hints",
+            version: "1.4.5",
+            manifest_version: 3,
+            enabled: true,
+            source: "Sideloaded",
+            path: "/Users/tester/Library/Application Support/com.operasoftware.Opera/Default/Extensions/enegjkbbakeegngfapepobipndnebkdk/1.4.5_0",
+            remove_path: "/Users/tester/Library/Application Support/com.operasoftware.Opera/Default/Extensions/enegjkbbakeegngfapepobipndnebkdk",
+            removable: true,
+            permissions: ["storage"],
+            hosts: ["<all_urls>"],
+            issues: [],
+            drift: [],
+            risk: core.RiskLevel.Medium,
+            content_hash: "abc",
+            reviewed: false,
+        }]
+        s.pending_remove_ext_idx = Option.Some(0u64)
+        s.pane = Pane.Extensions
+        let v_ext = ui.View.new<Msg>(2048u64, 1180.0, 780.0)
+        draw_app(s, mut v_ext)
+        assert v_ext.node_count() > 35
+
+        // 4. PurgeSweepBanner renders cleanly on Clean pane when purge_summary is active
+        s.purge_summary = "Moved 3 items (1.2 GB) to Trash"
+        s.purge_frame = 7u64
+        s.purge_playing = true
+        s.pane = Pane.Clean
+        let v_purge = ui.View.new<Msg>(2048u64, 1180.0, 780.0)
+        draw_app(s, mut v_purge)
+        assert v_purge.node_count() > 35
+    }
+}

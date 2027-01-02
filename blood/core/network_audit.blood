@@ -631,6 +631,10 @@ pub fn open_file_default(path: str) needs { std.sys.Process, std.sys.Fs } {
     let _ = run_cmd("/usr/bin/open", [path.clone()], 3000u64)
 }
 
+pub fn open_trash_folder(home: str) needs { std.sys.Process, std.sys.Fs } {
+    let _ = run_cmd("/usr/bin/open", ["${strip_trailing_slash(home)}/.Trash"], 3000u64)
+}
+
 pub fn open_full_disk_access_settings() needs { std.sys.Process, std.sys.Fs } {
     let _ = run_cmd("/usr/bin/open", ["x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"], 3000u64)
 }

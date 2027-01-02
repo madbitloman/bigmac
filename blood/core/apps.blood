@@ -9,6 +9,7 @@ pub struct AppEntry {
     version: str,
     size_bytes: u64,
     last_used_s: i64,
+    is_running: bool,
     is_apple: bool,
     needs_admin: bool,
     leftovers: Vec<str>,
@@ -17,7 +18,7 @@ pub struct AppEntry {
 }
 
 pub fn app_is_unused(app: AppEntry, now_s: i64, threshold_days: i64) -> bool {
-    if app.last_used_s <= 0 { return false }
+    if app.is_running || app.last_used_s <= 0 { return false }
     let age_days = (now_s - app.last_used_s) / 86400
     age_days >= threshold_days
 }
@@ -59,9 +60,15 @@ pub fn scan_apps(home: str) -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Process
 
     let uid_res = run_cmd("/usr/bin/id", ["-u"], 3000u64)
     let my_uid = uid_res.stdout.trim()
+    let running_comms = run_cmd("/bin/ps", ["-A", "-o", "comm="], 3000u64).stdout
+    // Batch-read Spotlight `kMDItemLastUsedDate` for all bundles in ONE single `mdls` call!
+    let last_used_map = batch_spotlight_last_used(bundles.clone())
+
     let out: Vec<AppEntry> = []
     for b in bundles {
-        out.push(inspect_app_bundle(b, home, my_uid))
+        let lu = last_used_map.lookup(b) ?? 0
+        let is_run = running_comms.contains("${b}/Contents/MacOS/")
+        out.push(inspect_app_bundle(b, home, my_uid, lu, is_run))
     }
     out.sort_by(|a, b| {
         if a.size_bytes > b.size_bytes {
@@ -75,7 +82,81 @@ pub fn scan_apps(home: str) -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Process
     out
 }
 
-priv fn inspect_app_bundle(path: str, home: str, my_uid: str) -> AppEntry needs { std.sys.Fs, std.sys.Process } {
+/// Parses Spotlight UTC date (`YYYY-MM-DD HH:MM:SS +0000`) into Unix epoch seconds.
+pub fn parse_spotlight_date_utc(s: str) -> i64 {
+    let t = s.trim()
+    if t.len() < 19 || t == "(null)" || t == "NONE" { return 0 }
+    let y_v: view str = t[0..4]
+    let mo_v: view str = t[5..7]
+    let d_v: view str = t[8..10]
+    let h_v: view str = t[11..13]
+    let mi_v: view str = t[14..16]
+    let se_v: view str = t[17..19]
+    let y = std.num.parse_i64(y_v.to_owned()) ?? 0
+    let mo = std.num.parse_i64(mo_v.to_owned()) ?? 0
+    let d = std.num.parse_i64(d_v.to_owned()) ?? 0
+    let h = std.num.parse_i64(h_v.to_owned()) ?? 0
+    let mi = std.num.parse_i64(mi_v.to_owned()) ?? 0
+    let se = std.num.parse_i64(se_v.to_owned()) ?? 0
+    if y < 2000 || mo < 1 || mo > 12 || d < 1 || d > 31 { return 0 }
+    // Civil date -> days since 1970-01-01 (Howard Hinnant's algorithm)
+    let yr = if mo <= 2 { y - 1 } else { y }
+    let era = yr / 400
+    let yoe = yr - era * 400
+    let mp = if mo > 2 { mo - 3 } else { mo + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days = era * 146097 + doe - 719468
+    days * 86400 + h * 3600 + mi * 60 + se
+}
+
+priv fn batch_spotlight_last_used(bundles: Vec<str>) -> Map<str, i64> needs { std.sys.Process, std.sys.Fs } {
+    let out: Map<str, i64> = Map.new()
+    if bundles.is_empty() { return out }
+    let args: Vec<str> = ["-raw", "-nullMarker", "NONE", "-name", "kMDItemLastUsedDate"]
+    for b in bundles { args.push(b.clone()) }
+    let r = run_cmd("/usr/bin/mdls", args, 6000u64)
+    if !r.ok { return out }
+    // `mdls -raw` separates values with NUL (0u8)
+    let idx: u64 = 0
+    let start: u64 = 0
+    let n = r.stdout.len()
+    let i: u64 = 0
+    while i <= n {
+        let is_sep = i == n || r.stdout.byte(i) == 0u8
+        if is_sep {
+            if idx < bundles.len() {
+                let seg_v: view str = r.stdout[start..i]
+                let ts = parse_spotlight_date_utc(seg_v.to_owned())
+                if ts > 0 { out.insert(bundles[idx].clone(), ts) }
+            }
+            idx = idx + 1
+            start = i + 1
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Physical APFS allocated bytes via `du -sk` so sparse files (e.g. Docker.raw) never inflate to 1 TB+.
+priv fn physical_path_bytes(path: str) -> u64 needs { std.sys.Process, std.sys.Fs } {
+    let r = run_cmd("/usr/bin/du", ["-sk", path.clone()], 6000u64)
+    if r.ok {
+        let line = r.stdout.trim()
+        let digs = std.bytes.Bytes.new()
+        let i: u64 = 0
+        while i < line.len() {
+            let b = line.byte(i)
+            if b >= 48u8 && b <= 57u8 { digs.push_byte(b) } else { break }
+            i = i + 1
+        }
+        let kb = std.num.parse_u64(digs.to_str() ?? "") ?? 0u64
+        if kb > 0 { return kb * 1024u64 }
+    }
+    size_and_mtime(path, 5000u64).bytes
+}
+
+priv fn inspect_app_bundle(path: str, home: str, my_uid: str, last_used_s: i64, is_running: bool) -> AppEntry needs { std.sys.Fs, std.sys.Process } {
     let plist = "${path}/Contents/Info.plist"
     let base_name = basename(path)
     let default_name = if base_name.ends_with(".app") {
@@ -102,7 +183,7 @@ priv fn inspect_app_bundle(path: str, home: str, my_uid: str) -> AppEntry needs 
     let leftovers = find_app_leftovers(bundle_id, default_name, home)
     let leftover_bytes: u64 = 0
     for lf in leftovers {
-        leftover_bytes = leftover_bytes + size_and_mtime(lf, 5000u64).bytes
+        leftover_bytes = leftover_bytes + physical_path_bytes(lf)
     }
     let launch_items = find_related_launch_items(bundle_id, home, true)
 
@@ -112,7 +193,8 @@ priv fn inspect_app_bundle(path: str, home: str, my_uid: str) -> AppEntry needs 
         bundle_id: bundle_id,
         version: version,
         size_bytes: m.bytes,
-        last_used_s: m.latest_mtime_s,
+        last_used_s: last_used_s,
+        is_running: is_running,
         is_apple: is_apple,
         needs_admin: needs_admin,
         leftovers: leftovers,

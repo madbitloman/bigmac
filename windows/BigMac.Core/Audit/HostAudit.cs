@@ -42,6 +42,7 @@ public sealed class HostAudit
             items.AddRange(ScanStartupFolders());
             items.AddRange(ScanProxyInterception());
             items.AddRange(ScanRootCertificates());
+            items.AddRange(ScanSuspiciousProcesses());
             items.AddRange(ScanRemoteAccess());
             items.AddRange(ScanScheduledTasks());
         }
@@ -316,6 +317,42 @@ public sealed class HostAudit
     }
 
     [SupportedOSPlatform("windows")]
+    private static List<AuditItem> ScanSuspiciousProcesses()
+    {
+        var items = new List<AuditItem>();
+        foreach (var proc in Process.GetProcesses())
+        {
+            try
+            {
+                if (proc.Id <= 4 || proc.Id == Environment.ProcessId) continue;
+                string? exePath = null;
+                try { exePath = proc.MainModule?.FileName; } catch { }
+                if (string.IsNullOrWhiteSpace(exePath)) continue;
+
+                var lower = exePath.ToLowerInvariant();
+                if (lower.Contains(@"\temp\") || lower.Contains(@"\downloads\") || lower.Contains(@"\users\public\"))
+                {
+                    items.Add(new AuditItem(
+                        Id: $"proc:{proc.Id}:{exePath}",
+                        Kind: AuditKind.Process,
+                        Title: $"{proc.ProcessName} (PID {proc.Id})",
+                        Subtitle: exePath,
+                        Severity: RiskLevel.High,
+                        Routine: false,
+                        Path: exePath,
+                        Signals: ["running binary from Temp, Downloads, or Public folder"],
+                        Evidence: [$"pid: {proc.Id}", $"path: {exePath}"],
+                        RemediationHint: "Isolate (pause) to inspect safely or terminate if unrecognized.",
+                        ProcessId: proc.Id));
+                }
+            }
+            catch { }
+            finally { proc.Dispose(); }
+        }
+        return items;
+    }
+
+    [SupportedOSPlatform("windows")]
     private static List<AuditItem> ScanRemoteAccess()
     {
         var items = new List<AuditItem>();
@@ -336,7 +373,8 @@ public sealed class HostAudit
                         Routine: false,
                         Path: null,
                         Signals: [$"remote access tool active: {proc.ProcessName}"],
-                        Evidence: [$"running now: {proc.ProcessName} (PID {proc.Id})"]));
+                        Evidence: [$"running now: {proc.ProcessName} (PID {proc.Id})"],
+                        ProcessId: proc.Id));
                 }
             }
             catch { }

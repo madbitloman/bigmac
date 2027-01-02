@@ -1,0 +1,133 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="BigMac.App.Views.AuditView">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="26,22" Spacing="16" HorizontalAlignment="Stretch">
+      <!-- Header -->
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="4">
+          <TextBlock Text="Security &amp; ARTEX Audit" Classes="pane-title" />
+          <TextBlock Text="Local check for Windows persistence, browser extensions, suspicious processes, ARTEX agent exposure, and MITRE ATT&amp;CK techniques." Classes="muted" />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button x:Name="AskAiButton" Content="Ask AI" Classes="ghost" IsVisible="False" Click="OnAskAiClick" />
+          <Button Content="Run Audit" Classes="primary" Click="OnRunAuditClick" />
+        </StackPanel>
+      </Grid>
+
+      <!-- Opt-In Impossible-Tetris MCP Honeypot Card -->
+      <Border Classes="card">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="3">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock Text="Impossible-Tetris MCP Honeypot" Classes="card-title" VerticalAlignment="Center" />
+                <Border x:Name="HoneypotStatusPill" CornerRadius="4" Padding="7,2" Background="#20A3A7B0" VerticalAlignment="Center">
+                  <TextBlock x:Name="HoneypotStatusText" Text="Off" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                </Border>
+              </StackPanel>
+              <TextBlock Text="Opt-in local decoy MCP vault endpoint (127.0.0.1 only) that traps automated LLM vulnerability scanners in an unsolvable S/Z-tetromino parity loop."
+                         Classes="muted" FontSize="12" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="12,0,0,0">
+              <Button x:Name="HoneypotCopyUrlBtn" Content="Copy MCP URL" Classes="ghost" IsVisible="False" Click="OnCopyHoneypotUrlClick" />
+              <Button x:Name="HoneypotTestBtn" Content="Test Trap" Classes="ghost" IsVisible="False" Click="OnTestHoneypotClick" />
+              <Button x:Name="HoneypotToggleBtn" Content="Enable Honeypot" Classes="ghost" Click="OnToggleHoneypotClick" />
+            </StackPanel>
+          </Grid>
+
+          <StackPanel x:Name="HoneypotStatsPanel" Spacing="8" IsVisible="False">
+            <Border Height="1" Background="{DynamicResource SubtleBorderBrush}" />
+            <Grid ColumnDefinitions="*,Auto,Auto">
+              <StackPanel Grid.Column="0" Spacing="2">
+                <TextBlock Text="DECOY MCP ENDPOINT" Classes="eyebrow" />
+                <TextBlock x:Name="HoneypotEndpointText" Classes="mono" FontSize="12" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="2" Margin="20,0">
+                <TextBlock Text="PROBES TRAPPED" Classes="eyebrow" />
+                <TextBlock x:Name="HoneypotProbesText" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource GreenBrush}" />
+              </StackPanel>
+              <StackPanel Grid.Column="2" Spacing="2">
+                <TextBlock Text="EST. SCANNER TOKENS BURNED" Classes="eyebrow" />
+                <TextBlock x:Name="HoneypotTokensText" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource OrangeBrush}" />
+              </StackPanel>
+            </Grid>
+            <StackPanel x:Name="HoneypotProbesList" Spacing="4" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- Inline Extension Removal Confirmation -->
+      <Border x:Name="ExtConfirmCard"
+              Classes="card"
+              BorderBrush="{DynamicResource RedBrush}"
+              IsVisible="False">
+        <StackPanel Spacing="8">
+          <TextBlock x:Name="ExtConfirmTitle" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource RedBrush}" />
+          <TextBlock x:Name="ExtConfirmPath" Classes="mono" FontSize="11.5" TextWrapping="Wrap" />
+          <TextBlock Text="Moves the extension folder and its companion local settings reversibly to the Windows Recycle Bin, or open the browser to uninstall it directly."
+                     Classes="muted" FontSize="12" TextWrapping="Wrap" />
+          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+            <Button x:Name="ExtConfirmOpenBrowserBtn" Content="Open in Browser" Classes="ghost" Click="OnExtConfirmOpenBrowserClick" />
+            <Button Content="Cancel" Classes="ghost" Click="OnCancelExtConfirmClick" />
+            <Button Content="Move Extension to Recycle Bin" Classes="danger" Click="OnConfirmRemoveExtClick" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- Inline Process Isolate / Terminate Confirmation -->
+      <Border x:Name="ProcConfirmCard"
+              Classes="card"
+              BorderBrush="{DynamicResource RedBrush}"
+              IsVisible="False">
+        <StackPanel Spacing="8">
+          <TextBlock x:Name="ProcConfirmTitle" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource RedBrush}" />
+          <TextBlock x:Name="ProcConfirmDetail" Classes="mono" FontSize="11.5" TextWrapping="Wrap" />
+          <TextBlock x:Name="ProcConfirmNote" Classes="muted" FontSize="12" TextWrapping="Wrap" />
+          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+            <Button Content="Cancel" Classes="ghost" Click="OnCancelProcConfirmClick" />
+            <Button x:Name="ProcConfirmPrimaryBtn" Content="Confirm" Classes="danger" Click="OnConfirmProcActionClick" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- Windows Security Posture Pills -->
+      <Border x:Name="PostureCard" Classes="card" IsVisible="False">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="WINDOWS POSTURE" Classes="eyebrow" VerticalAlignment="Center" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+              <Button x:Name="ChipFlagged" Content="Flagged" Classes="chip active" Tag="flagged" Click="OnFilterClick" />
+              <Button x:Name="ChipArtex" Content="ARTEX Defense" Classes="chip" Tag="artex" Click="OnFilterClick" />
+              <Button x:Name="ChipBrowser" Content="Browser Extensions" Classes="chip" Tag="browser" Click="OnFilterClick" />
+              <Button x:Name="ChipAll" Content="All" Classes="chip" Tag="all" Click="OnFilterClick" />
+            </StackPanel>
+          </Grid>
+          <WrapPanel x:Name="PosturePanel" />
+        </StackPanel>
+      </Border>
+
+      <!-- Optional AI Triage Output -->
+      <Border x:Name="AiOutputCard" Classes="card" IsVisible="False">
+        <StackPanel Spacing="6">
+          <TextBlock Text="AI TRIAGE (REDACTED)" Classes="eyebrow" />
+          <TextBlock x:Name="AiOutputText" Classes="muted" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <!-- Empty state -->
+      <Border x:Name="EmptyState" Classes="card" Padding="28">
+        <StackPanel HorizontalAlignment="Center" Spacing="12" MaxWidth="440">
+          <Image Source="avares://BigMac/Assets/empty_security.png" Height="112" Stretch="Uniform" />
+          <TextBlock Text="Run a local Windows security audit" Classes="card-title" HorizontalAlignment="Center" />
+          <TextBlock Text="Checks Registry Run keys, Scheduled Tasks, Defender/UAC/Firewall/SmartScreen posture, Chrome/Edge/Brave/Opera/Opera GX/Firefox extensions, Native Messaging hosts, suspicious processes, and ARTEX MCP/credential risks."
+                     Classes="muted" TextAlignment="Center" TextWrapping="Wrap" />
+          <Button Content="Run Security Audit" Classes="primary" HorizontalAlignment="Center" Click="OnRunAuditClick" />
+        </StackPanel>
+      </Border>
+
+      <!-- Findings -->
+      <StackPanel x:Name="FindingsList" Spacing="10" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

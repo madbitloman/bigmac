@@ -1,0 +1,123 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="BigMac.App.Views.OverviewView">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="26,22" Spacing="18" HorizontalAlignment="Stretch">
+      <!-- Header -->
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="4">
+          <TextBlock Text="Overview" Classes="pane-title" />
+          <TextBlock x:Name="HostSubtitle" Classes="muted" />
+        </StackPanel>
+        <Button Grid.Column="1" Content="Refresh" Classes="ghost" VerticalAlignment="Center" Click="OnRefreshClick" />
+      </Grid>
+
+      <!-- Live System Metrics -->
+      <Grid ColumnDefinitions="*,14,*,14,*">
+        <Border Grid.Column="0" Classes="card">
+          <StackPanel Spacing="8">
+            <TextBlock Text="CPU" Classes="eyebrow" />
+            <TextBlock x:Name="CpuFigure" Classes="figure" />
+            <ProgressBar x:Name="CpuBar" Minimum="0" Maximum="100" Height="6" Foreground="{DynamicResource BlueBrush}" />
+            <TextBlock Text="Sampled on demand while open" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+          </StackPanel>
+        </Border>
+
+        <Border Grid.Column="2" Classes="card">
+          <StackPanel Spacing="8">
+            <TextBlock Text="MEMORY" Classes="eyebrow" />
+            <TextBlock x:Name="MemFigure" Classes="figure" />
+            <ProgressBar x:Name="MemBar" Minimum="0" Maximum="100" Height="6" Foreground="{DynamicResource GreenBrush}" />
+            <TextBlock x:Name="MemDetail" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+          </StackPanel>
+        </Border>
+
+        <Border Grid.Column="4" Classes="card">
+          <StackPanel Spacing="8">
+            <TextBlock x:Name="DiskLabel" Text="DISK (C:\)" Classes="eyebrow" />
+            <TextBlock x:Name="DiskFigure" Classes="figure" />
+            <ProgressBar x:Name="DiskBar" Minimum="0" Maximum="100" Height="6" Foreground="{DynamicResource OrangeBrush}" />
+            <TextBlock x:Name="DiskDetail" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- Tool Status Grid -->
+      <TextBlock Text="TOOLS" Classes="eyebrow" Margin="2,4,0,-6" />
+
+      <Grid ColumnDefinitions="*,14,*" RowDefinitions="Auto,14,Auto,14,Auto">
+        <Border Grid.Row="0" Grid.Column="0" Classes="card">
+          <DockPanel LastChildFill="True">
+            <Button DockPanel.Dock="Right" Content="Open Clean" Classes="primary" VerticalAlignment="Center" Click="OnGoClean" />
+            <StackPanel Spacing="4" Margin="0,0,12,0">
+              <TextBlock Text="Smart Clean" Classes="card-title" />
+              <TextBlock x:Name="CleanSummary" Classes="muted" TextWrapping="Wrap" />
+            </StackPanel>
+          </DockPanel>
+        </Border>
+
+        <Border Grid.Row="0" Grid.Column="2" Classes="card">
+          <DockPanel LastChildFill="True">
+            <Button DockPanel.Dock="Right" Content="Open Audit" Classes="primary" VerticalAlignment="Center" Click="OnGoSecurity" />
+            <StackPanel Spacing="4" Margin="0,0,12,0">
+              <TextBlock Text="Security &amp; ARTEX Audit" Classes="card-title" />
+              <TextBlock x:Name="SecuritySummary" Classes="muted" TextWrapping="Wrap" />
+            </StackPanel>
+          </DockPanel>
+        </Border>
+
+        <Border Grid.Row="2" Grid.Column="0" Classes="card">
+          <DockPanel LastChildFill="True">
+            <Button DockPanel.Dock="Right" Content="Scan" Classes="ghost" VerticalAlignment="Center" Click="OnGoDuplicates" />
+            <StackPanel Spacing="4" Margin="0,0,12,0">
+              <TextBlock Text="Duplicates" Classes="card-title" />
+              <TextBlock x:Name="DuplicatesSummary" Classes="muted" TextWrapping="Wrap" />
+            </StackPanel>
+          </DockPanel>
+        </Border>
+
+        <Border Grid.Row="2" Grid.Column="2" Classes="card">
+          <DockPanel LastChildFill="True">
+            <Button DockPanel.Dock="Right" Content="Inspect" Classes="ghost" VerticalAlignment="Center" Click="OnGoNetwork" />
+            <StackPanel Spacing="4" Margin="0,0,12,0">
+              <TextBlock Text="Network &amp; Firewall" Classes="card-title" />
+              <TextBlock x:Name="NetworkSummary" Classes="muted" TextWrapping="Wrap" />
+            </StackPanel>
+          </DockPanel>
+        </Border>
+
+        <Border Grid.Row="4" Grid.Column="0" Classes="card">
+          <DockPanel LastChildFill="True">
+            <Button DockPanel.Dock="Right" Content="Manage" Classes="ghost" VerticalAlignment="Center" Click="OnGoApps" />
+            <StackPanel Spacing="4" Margin="0,0,12,0">
+              <TextBlock Text="Installed Apps" Classes="card-title" />
+              <TextBlock x:Name="AppsSummary" Classes="muted" TextWrapping="Wrap" />
+            </StackPanel>
+          </DockPanel>
+        </Border>
+
+        <Border Grid.Row="4" Grid.Column="2" Classes="card">
+          <DockPanel LastChildFill="True">
+            <Button DockPanel.Dock="Right" Content="Configure" Classes="ghost" VerticalAlignment="Center" Click="OnGoAdBlock" />
+            <StackPanel Spacing="4" Margin="0,0,12,0">
+              <TextBlock Text="Ads &amp; Pop-ups" Classes="card-title" />
+              <TextBlock x:Name="AdBlockSummary" Classes="muted" TextWrapping="Wrap" />
+            </StackPanel>
+          </DockPanel>
+        </Border>
+      </Grid>
+
+      <!-- Architecture Note -->
+      <Border Classes="card">
+        <Grid ColumnDefinitions="Auto,*">
+          <Border Grid.Column="0" Width="6" CornerRadius="3" Background="{DynamicResource GreenBrush}" Margin="0,2,14,2" />
+          <StackPanel Grid.Column="1" Spacing="3">
+            <TextBlock Text="No background daemon, no telemetry, reversible Recycle Bin deletions" FontWeight="SemiBold" FontSize="13" />
+            <TextBlock Text="BigMac for Windows runs only when open. Files move safely to the Windows Recycle Bin (system folders and symlinks are refused), and system-wide hosts or Windows Firewall writes happen only behind an explicit UAC prompt."
+                       Classes="muted" TextWrapping="Wrap" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

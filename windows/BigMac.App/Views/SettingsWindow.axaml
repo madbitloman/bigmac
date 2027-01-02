@@ -1,0 +1,60 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="BigMac.App.Views.SettingsWindow"
+        Title="BigMac Settings"
+        Width="520"
+        Height="500"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner">
+  <ScrollViewer Padding="22">
+    <StackPanel Spacing="16">
+      <TextBlock Text="Settings" Classes="pane-title" />
+
+      <Border Classes="card">
+        <StackPanel Spacing="10">
+          <TextBlock Text="Appearance &amp; Motion" Classes="card-title" />
+          <Grid ColumnDefinitions="*,180">
+            <TextBlock Text="Theme" VerticalAlignment="Center" />
+            <ComboBox x:Name="ThemeBox" Grid.Column="1" HorizontalAlignment="Stretch">
+              <ComboBoxItem Content="Dark" />
+              <ComboBoxItem Content="Light" />
+              <ComboBoxItem Content="System" />
+            </ComboBox>
+          </Grid>
+          <CheckBox x:Name="ReducedMotionCheck" Content="Reduce motion (show static purge frame instead of 24 fps sweep)" />
+        </StackPanel>
+      </Border>
+
+      <Border Classes="card">
+        <StackPanel Spacing="10">
+          <TextBlock Text="Optional AI Security Triage" Classes="card-title" />
+          <TextBlock Text="Strictly off by default. When triggered from Security, BigMac scrubs user paths and secret keys before sending flagged items. Known MITRE ATT&amp;CK matches are never downgraded."
+                     Classes="muted" TextWrapping="Wrap" />
+          <CheckBox x:Name="AiEnabledCheck" Content="Enable Ask AI button in Security Audit" />
+          <Grid ColumnDefinitions="*,220">
+            <TextBlock Text="Provider" VerticalAlignment="Center" />
+            <ComboBox x:Name="AiProviderBox" Grid.Column="1" HorizontalAlignment="Stretch">
+              <ComboBoxItem Content="Anthropic" />
+              <ComboBoxItem Content="OpenAICompatible" />
+            </ComboBox>
+          </Grid>
+          <Grid ColumnDefinitions="*,220">
+            <TextBlock Text="Model ID" VerticalAlignment="Center" />
+            <TextBox x:Name="AiModelBox" Grid.Column="1" Watermark="claude-haiku-4-5-20251001" />
+          </Grid>
+          <Grid ColumnDefinitions="*,220">
+            <TextBlock Text="Base URL (OpenAI-compatible)" VerticalAlignment="Center" />
+            <TextBox x:Name="AiBaseUrlBox" Grid.Column="1" Watermark="https://api.openai.com/v1" />
+          </Grid>
+          <TextBlock Text="API keys are read from ANTHROPIC_API_KEY / OPENAI_API_KEY or entered when clicking Ask AI — never written to plaintext settings."
+                     FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+        <Button Content="Cancel" Classes="ghost" Click="OnCancelClick" />
+        <Button Content="Save" Classes="primary" Click="OnSaveClick" />
+      </StackPanel>
+    </StackPanel>
+  </ScrollViewer>
+</Window>

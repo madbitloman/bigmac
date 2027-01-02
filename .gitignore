@@ -1,6 +1,7 @@
 .build/
 build/
 *.app
+!windows/BigMac.App/
 .swiftpm/
 .env*
 *.pem
@@ -15,6 +16,7 @@ Sources/BigMac/AdBlock/Engine/
 windows/*/bin/
 windows/*/obj/
 windows/.vs/
+windows/BigMac.App/.avalonia-build-tasks/
 dist/
 
 # Blood build & generated texture caches

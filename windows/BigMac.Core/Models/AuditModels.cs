@@ -31,11 +31,24 @@ public sealed record AuditItem(
     IReadOnlyList<string> Signals,
     IReadOnlyList<string> Evidence,
     string? RemediationHint = null,
-    string? AiSummary = null)
+    string? AiSummary = null,
+    int? ProcessId = null,
+    bool IsProcessSuspended = false,
+    string? ExtensionBrowser = null,
+    string? ExtensionId = null,
+    string? ExtensionRemovePath = null,
+    bool ExtensionRemovable = false)
 {
     public AuditItem WithEnrichment(RiskLevel severity, bool routine, IReadOnlyList<string> signals) =>
         this with { Severity = severity, Routine = routine, Signals = signals };
 }
+
+public sealed record ExtensionRemoveOutcome(
+    bool Ok,
+    int RemovedCount,
+    long ReclaimedBytes,
+    string Message,
+    IReadOnlyList<string> Failures);
 
 public sealed record PostureCheck(
     string Name,

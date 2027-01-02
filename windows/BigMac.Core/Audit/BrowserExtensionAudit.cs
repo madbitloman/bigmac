@@ -1,15 +1,19 @@
+using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BigMac.Core.Models;
+using BigMac.Core.Security;
 using Microsoft.Win32;
 
 namespace BigMac.Core.Audit;
 
 /// <summary>
-/// Audits Chromium-family (Chrome, Edge, Brave, Opera, Vivaldi) and Firefox extensions
+/// Audits Chromium-family (Chrome, Edge, Brave, Opera, Opera GX, Vivaldi) and Firefox extensions
 /// plus Windows Registry NativeMessagingHosts for session-cookie theft, DevTools debugger,
 /// proxy hijacking, policy force-installs, obfuscated eval, and shell-bridging native hosts.
+/// Supports top-level JSON name parsing + `_locales` `__MSG_...__` resolution, reversible removal
+/// to Windows Recycle Bin, and browser extension deep links.
 /// </summary>
 public sealed partial class BrowserExtensionAudit
 {
@@ -34,19 +38,20 @@ public sealed partial class BrowserExtensionAudit
         var local = localAppDataOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var roaming = roamingAppDataOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
-        (string Browser, string ExtensionsDir)[] chromiumRoots =
+        (string Browser, string UserDataRoot)[] chromiumRoots =
         [
-            ("Google Chrome", Path.Combine(local, "Google", "Chrome", "User Data", "Default", "Extensions")),
-            ("Microsoft Edge", Path.Combine(local, "Microsoft", "Edge", "User Data", "Default", "Extensions")),
-            ("Brave", Path.Combine(local, "BraveSoftware", "Brave-Browser", "User Data", "Default", "Extensions")),
-            ("Vivaldi", Path.Combine(local, "Vivaldi", "User Data", "Default", "Extensions")),
-            ("Opera", Path.Combine(roaming, "Opera Software", "Opera Stable", "Extensions"))
+            ("Google Chrome", Path.Combine(local, "Google", "Chrome", "User Data")),
+            ("Microsoft Edge", Path.Combine(local, "Microsoft", "Edge", "User Data")),
+            ("Brave", Path.Combine(local, "BraveSoftware", "Brave-Browser", "User Data")),
+            ("Vivaldi", Path.Combine(local, "Vivaldi", "User Data")),
+            ("Opera", Path.Combine(roaming, "Opera Software", "Opera Stable")),
+            ("Opera GX", Path.Combine(roaming, "Opera Software", "Opera GX Stable"))
         ];
 
-        foreach (var (browser, extRoot) in chromiumRoots)
+        foreach (var (browser, userDataRoot) in chromiumRoots)
         {
-            if (!Directory.Exists(extRoot)) continue;
-            items.AddRange(ScanChromiumExtensionsDir(browser, extRoot));
+            if (!Directory.Exists(userDataRoot)) continue;
+            items.AddRange(ScanChromiumBrowserRoot(browser, userDataRoot));
         }
 
         // Firefox profiles
@@ -57,12 +62,50 @@ public sealed partial class BrowserExtensionAudit
         }
 
         // Windows Registry NativeMessagingHosts & policy force-installed extensions
-        if (OperatingSystem.IsWindows() && localAppDataOverride is null)
+        if (OperatingSystem.IsWindows() && localAppDataOverride is null && roamingAppDataOverride is null)
         {
             items.AddRange(ScanWindowsRegistryNativeHosts());
             items.AddRange(ScanWindowsExtensionPolicies());
         }
 
+        return items;
+    }
+
+    public IReadOnlyList<AuditItem> ScanChromiumBrowserRoot(string browserName, string userDataRoot)
+    {
+        var items = new List<AuditItem>();
+        if (!Directory.Exists(userDataRoot)) return items;
+
+        var extRoots = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Opera and Opera GX frequently place `Extensions/` directly under the profile root
+        var directExt = Path.Combine(userDataRoot, "Extensions");
+        if (Directory.Exists(directExt) && seen.Add(Path.GetFullPath(directExt)))
+        {
+            extRoots.Add(directExt);
+        }
+
+        // Standard Chromium profiles (`Default`, `Profile 1`, `Profile 2`, ...)
+        foreach (var sub in SafeEnumerateDirectories(userDataRoot))
+        {
+            var folderName = Path.GetFileName(sub);
+            if (!folderName.Equals("Default", StringComparison.OrdinalIgnoreCase) &&
+                !folderName.StartsWith("Profile ", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            var profExt = Path.Combine(sub, "Extensions");
+            if (Directory.Exists(profExt) && seen.Add(Path.GetFullPath(profExt)))
+            {
+                extRoots.Add(profExt);
+            }
+        }
+
+        foreach (var extRoot in extRoots)
+        {
+            items.AddRange(ScanChromiumExtensionsDir(browserName, extRoot));
+        }
         return items;
     }
 
@@ -76,16 +119,16 @@ public sealed partial class BrowserExtensionAudit
             var extId = Path.GetFileName(extIdDir);
             if (extId.Equals("Temp", StringComparison.OrdinalIgnoreCase)) continue;
 
-            // Pick latest version directory
+            // Pick latest version directory numerically (so 10.0_0 > 9.0_0)
             var versionDir = SafeEnumerateDirectories(extIdDir)
-                .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(d => Path.GetFileName(d), Comparer<string>.Create(CompareVersionStrings))
                 .FirstOrDefault();
             if (versionDir is null) continue;
 
             var manifestPath = Path.Combine(versionDir, "manifest.json");
             if (!File.Exists(manifestPath)) continue;
 
-            var item = InspectChromiumManifest(browserName, extId, versionDir, manifestPath);
+            var item = InspectChromiumManifest(browserName, extId, versionDir, manifestPath, extIdDir);
             if (item is not null)
                 items.Add(item);
         }
@@ -93,27 +136,46 @@ public sealed partial class BrowserExtensionAudit
         return items;
     }
 
-    public static AuditItem? InspectChromiumManifest(string browserName, string extId, string versionDir, string manifestPath)
+    public static AuditItem? InspectChromiumManifest(
+        string browserName,
+        string extId,
+        string versionDir,
+        string manifestPath,
+        string? removePath = null)
     {
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            var manifestText = File.ReadAllText(manifestPath);
+            using var doc = JsonDocument.Parse(manifestText, new JsonDocumentOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = true
+            });
             var root = doc.RootElement;
 
-            var name = root.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String
+            // Strictly read top-level JSON `"name"` (never shadowed by nested `"developer": { "name": "Opera Software" }`)
+            var rawName = root.ValueKind == JsonValueKind.Object &&
+                          root.TryGetProperty("name", out var nEl) &&
+                          nEl.ValueKind == JsonValueKind.String
                 ? nEl.GetString() ?? extId
                 : extId;
-            if (name.StartsWith("__MSG_", StringComparison.Ordinal))
-                name = $"{extId} (localized)";
 
-            var version = root.TryGetProperty("version", out var vEl) ? vEl.GetString() ?? "" : "";
+            var name = ResolveLocalizedName(versionDir, rawName);
+            if (string.IsNullOrWhiteSpace(name) || name.StartsWith("__MSG_", StringComparison.Ordinal))
+                name = extId;
+
+            var version = root.TryGetProperty("version", out var vEl) && vEl.ValueKind == JsonValueKind.String
+                ? vEl.GetString() ?? ""
+                : "";
 
             var permissions = new List<string>();
             CollectStringArray(root, "permissions", permissions);
             CollectStringArray(root, "host_permissions", permissions);
 
             bool allSites = permissions.Any(p => p is "<all_urls>" or "*://*/*" or "http://*/*" or "https://*/*");
-            var powerful = permissions.Where(p => HighRiskPerms.Contains(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var powerful = new HashSet<string>(
+                permissions.Where(p => HighRiskPerms.Contains(p)),
+                StringComparer.OrdinalIgnoreCase);
 
             var signals = new List<string>();
             var evidence = new List<string>
@@ -129,19 +191,19 @@ public sealed partial class BrowserExtensionAudit
             var severity = RiskLevel.None;
             bool routine = true;
 
-            if (powerful.Contains("debugger", StringComparer.OrdinalIgnoreCase))
+            if (powerful.Contains("debugger"))
             {
                 signals.Add("attaches browser DevTools debugger");
                 severity = RiskLevel.High;
                 routine = false;
             }
-            if (powerful.Contains("proxy", StringComparer.OrdinalIgnoreCase))
+            if (powerful.Contains("proxy"))
             {
                 signals.Add("modifies browser proxy routing");
                 severity = RiskLevel.High;
                 routine = false;
             }
-            if (allSites && powerful.Contains("cookies", StringComparer.OrdinalIgnoreCase))
+            if (allSites && powerful.Contains("cookies"))
             {
                 signals.Add("reads all browser cookies via extension API (session hijacking capability)");
                 severity = RiskLevel.High;
@@ -174,6 +236,9 @@ public sealed partial class BrowserExtensionAudit
                 catch { }
             }
 
+            var effectiveRemovePath = removePath ?? Directory.GetParent(versionDir)?.FullName ?? versionDir;
+            bool removable = IsRemovableExtensionPath(effectiveRemovePath);
+
             return new AuditItem(
                 Id: $"ext:{browserName}:{extId}",
                 Kind: AuditKind.Browser,
@@ -184,12 +249,221 @@ public sealed partial class BrowserExtensionAudit
                 Path: manifestPath,
                 Signals: signals,
                 Evidence: evidence,
-                RemediationHint: "Review or remove in browser extensions settings.");
+                RemediationHint: $"Review or remove in {browserName} ({GetBrowserExtensionsUrl(browserName, extId)}).",
+                ExtensionBrowser: browserName,
+                ExtensionId: extId,
+                ExtensionRemovePath: effectiveRemovePath,
+                ExtensionRemovable: removable);
         }
         catch
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Resolves Chromium `__MSG_<key>__` localized placeholders from `_locales/en/messages.json`
+    /// (with fallback to `en_US`, `en_GB`, and case-insensitive key lookup).
+    /// </summary>
+    public static string ResolveLocalizedName(string versionDir, string rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName)) return string.Empty;
+        if (!rawName.StartsWith("__MSG_", StringComparison.Ordinal) ||
+            !rawName.EndsWith("__", StringComparison.Ordinal) ||
+            rawName.Length <= 8)
+        {
+            return rawName;
+        }
+
+        var msgKey = rawName[6..^2];
+        var localesDir = Path.Combine(versionDir, "_locales");
+        if (!Directory.Exists(localesDir)) return rawName;
+
+        var candidates = new List<string>
+        {
+            Path.Combine(localesDir, "en", "messages.json"),
+            Path.Combine(localesDir, "en_US", "messages.json"),
+            Path.Combine(localesDir, "en_GB", "messages.json")
+        };
+
+        // Fallback to any other available locale if English is missing
+        foreach (var sub in SafeEnumerateDirectories(localesDir))
+        {
+            var m = Path.Combine(sub, "messages.json");
+            if (!candidates.Contains(m, StringComparer.OrdinalIgnoreCase))
+                candidates.Add(m);
+        }
+
+        foreach (var localePath in candidates)
+        {
+            if (!File.Exists(localePath)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(localePath), new JsonDocumentOptions
+                {
+                    CommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true
+                });
+                if (doc.RootElement.ValueKind != JsonValueKind.Object) continue;
+
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    if (!prop.Name.Equals(msgKey, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (prop.Value.ValueKind == JsonValueKind.Object &&
+                        prop.Value.TryGetProperty("message", out var msgEl) &&
+                        msgEl.ValueKind == JsonValueKind.String)
+                    {
+                        var val = msgEl.GetString();
+                        if (!string.IsNullOrWhiteSpace(val))
+                            return val.Trim();
+                    }
+                }
+            }
+            catch { }
+        }
+
+        return rawName;
+    }
+
+    /// <summary>
+    /// Returns the browser's extensions management deep link URL.
+    /// </summary>
+    public static string GetBrowserExtensionsUrl(string browserName, string? extensionId)
+    {
+        var id = extensionId?.Trim() ?? string.Empty;
+        var lower = (browserName ?? string.Empty).Trim().ToLowerInvariant();
+
+        if (lower.Contains("firefox", StringComparison.Ordinal))
+            return "about:addons";
+
+        string scheme =
+            lower.Contains("opera", StringComparison.Ordinal) ? "opera" :
+            lower.Contains("edge", StringComparison.Ordinal) ? "edge" :
+            lower.Contains("brave", StringComparison.Ordinal) ? "brave" :
+            lower.Contains("vivaldi", StringComparison.Ordinal) ? "vivaldi" :
+            "chrome";
+
+        return string.IsNullOrEmpty(id)
+            ? $"{scheme}://extensions"
+            : $"{scheme}://extensions/?id={id}";
+    }
+
+    /// <summary>
+    /// Attempts to open the browser directly to its extensions management page for the given extension.
+    /// Always returns the target URL so callers can copy it to clipboard as fallback.
+    /// </summary>
+    public static (bool Launched, string Url, string Message) OpenExtensionInBrowser(string browserName, string? extensionId)
+    {
+        var url = GetBrowserExtensionsUrl(browserName, extensionId);
+        if (!OperatingSystem.IsWindows())
+        {
+            return (false, url, $"Copied extensions URL ({url}) to clipboard — open it in {browserName}.");
+        }
+
+        var exe = FindWindowsBrowserExecutable(browserName);
+        try
+        {
+            if (!string.IsNullOrEmpty(exe))
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = exe,
+                    Arguments = url,
+                    UseShellExecute = false
+                });
+                return (true, url, $"Opened {browserName} — {url} also copied to clipboard if the tab didn't focus.");
+            }
+        }
+        catch { }
+
+        return (false, url, $"Could not launch {browserName} directly — copied {url} to clipboard.");
+    }
+
+    /// <summary>
+    /// Moves a non-system browser extension and its companion local/sync extension settings reversibly
+    /// to the Windows Recycle Bin. Refuses system/bundled paths or paths outside a browser Extensions folder.
+    /// </summary>
+    public static ExtensionRemoveOutcome RemoveExtensionToRecycleBin(
+        string browserName,
+        string extensionId,
+        string removePath,
+        bool dryRun = false,
+        string? userProfileOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(removePath) || !IsRemovableExtensionPath(removePath))
+        {
+            return new ExtensionRemoveOutcome(
+                Ok: false,
+                RemovedCount: 0,
+                ReclaimedBytes: 0,
+                Message: $"Refused: {browserName} extension path is bundled or outside a user Extensions directory.",
+                Failures: ["path refused by safety boundary"]);
+        }
+
+        if (!PathSafety.IsSafeToTrash(removePath, out var safetyReason, userProfileOverride))
+        {
+            return new ExtensionRemoveOutcome(
+                Ok: false,
+                RemovedCount: 0,
+                ReclaimedBytes: 0,
+                Message: $"Refused: {safetyReason}",
+                Failures: [safetyReason]);
+        }
+
+        var targets = new List<(string Path, long SizeBytes)>();
+        long mainSize = ComputePathSize(removePath);
+        targets.Add((removePath, mainSize));
+
+        // Collect companion Local/Sync Extension Settings folders inside the same Chromium profile
+        try
+        {
+            var parentDir = Directory.GetParent(removePath);
+            if (parentDir is not null && parentDir.Name.Equals("Extensions", StringComparison.OrdinalIgnoreCase))
+            {
+                var profileDir = parentDir.Parent?.FullName;
+                if (!string.IsNullOrWhiteSpace(profileDir) && !string.IsNullOrWhiteSpace(extensionId))
+                {
+                    string[] companions =
+                    [
+                        Path.Combine(profileDir, "Local Extension Settings", extensionId),
+                        Path.Combine(profileDir, "Sync Extension Settings", extensionId)
+                    ];
+                    foreach (var comp in companions)
+                    {
+                        if (Directory.Exists(comp) && PathSafety.IsSafeToTrash(comp, out _, userProfileOverride))
+                            targets.Add((comp, ComputePathSize(comp)));
+                    }
+                }
+            }
+        }
+        catch { }
+
+        var outcome = RecycleBin.MoveToRecycleBin(targets, dryRun);
+        bool ok = outcome.SucceededCount > 0;
+        var msg = ok
+            ? $"Moved {extensionId} ({browserName}) to Recycle Bin ({outcome.SucceededCount} item(s), {ByteFormat.Format(outcome.ReclaimedBytes)})."
+            : $"Could not remove extension: {string.Join("; ", outcome.Failures)}";
+
+        return new ExtensionRemoveOutcome(ok, outcome.SucceededCount, outcome.ReclaimedBytes, msg, outcome.Failures);
+    }
+
+    public static bool IsRemovableExtensionPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var normalized = path.Replace('\\', '/');
+        var lower = normalized.ToLowerInvariant();
+
+        // Never allow removing bundled system/app extensions
+        if (lower.Contains("/program files/") ||
+            lower.Contains("/program files (x86)/") ||
+            lower.Contains("/windows/") ||
+            lower.Contains(".app/"))
+        {
+            return false;
+        }
+
+        // Must reside inside a browser Extensions / extensions directory
+        return lower.Contains("/extensions/");
     }
 
     private static IReadOnlyList<AuditItem> ScanFirefoxProfiles(string profilesRoot)
@@ -223,6 +497,11 @@ public sealed partial class BrowserExtensionAudit
                         name = locName.GetString() ?? id;
                     }
 
+                    var xpiPath = addon.TryGetProperty("path", out var pathEl) && pathEl.ValueKind == JsonValueKind.String
+                        ? pathEl.GetString()
+                        : null;
+                    bool removable = !string.IsNullOrWhiteSpace(xpiPath) && IsRemovableExtensionPath(xpiPath);
+
                     var perms = new List<string>();
                     if (addon.TryGetProperty("userPermissions", out var up))
                     {
@@ -231,12 +510,14 @@ public sealed partial class BrowserExtensionAudit
                     }
 
                     bool allSites = perms.Any(p => p is "<all_urls>" or "*://*/*");
-                    var powerful = perms.Where(p => HighRiskPerms.Contains(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    var powerful = new HashSet<string>(
+                        perms.Where(p => HighRiskPerms.Contains(p)),
+                        StringComparer.OrdinalIgnoreCase);
                     var signals = new List<string>();
                     var sev = RiskLevel.None;
                     bool routine = true;
 
-                    if (allSites && powerful.Contains("cookies", StringComparer.OrdinalIgnoreCase))
+                    if (allSites && powerful.Contains("cookies"))
                     {
                         signals.Add("reads all browser cookies via extension API (session hijacking capability)");
                         sev = RiskLevel.High;
@@ -256,14 +537,19 @@ public sealed partial class BrowserExtensionAudit
                         Subtitle: "Firefox add-on",
                         Severity: sev,
                         Routine: routine,
-                        Path: extJson,
+                        Path: xpiPath ?? extJson,
                         Signals: signals,
                         Evidence:
                         [
                             $"id: {id}",
                             allSites ? "host access: all websites" : "host access: scoped",
                             $"powerful permissions: {(powerful.Count > 0 ? string.Join(", ", powerful) : "none")}"
-                        ]));
+                        ],
+                        RemediationHint: "Review or remove in Firefox (about:addons).",
+                        ExtensionBrowser: "Firefox",
+                        ExtensionId: id,
+                        ExtensionRemovePath: xpiPath,
+                        ExtensionRemovable: removable));
                 }
             }
             catch { }
@@ -395,6 +681,61 @@ public sealed partial class BrowserExtensionAudit
             }
         }
         return items;
+    }
+
+    private static string? FindWindowsBrowserExecutable(string browserName)
+    {
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var lower = browserName.ToLowerInvariant();
+
+        string[] candidates =
+            lower.Contains("opera gx", StringComparison.Ordinal)
+                ? [Path.Combine(local, "Programs", "Opera GX", "opera.exe"), Path.Combine(local, "Programs", "Opera GX", "launcher.exe")]
+            : lower.Contains("opera", StringComparison.Ordinal)
+                ? [Path.Combine(local, "Programs", "Opera", "opera.exe"), Path.Combine(local, "Programs", "Opera", "launcher.exe")]
+            : lower.Contains("edge", StringComparison.Ordinal)
+                ? [Path.Combine(pf86, "Microsoft", "Edge", "Application", "msedge.exe"), Path.Combine(pf, "Microsoft", "Edge", "Application", "msedge.exe")]
+            : lower.Contains("brave", StringComparison.Ordinal)
+                ? [Path.Combine(pf, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"), Path.Combine(local, "BraveSoftware", "Brave-Browser", "Application", "brave.exe")]
+            : lower.Contains("vivaldi", StringComparison.Ordinal)
+                ? [Path.Combine(local, "Vivaldi", "Application", "vivaldi.exe"), Path.Combine(pf, "Vivaldi", "Application", "vivaldi.exe")]
+            : lower.Contains("firefox", StringComparison.Ordinal)
+                ? [Path.Combine(pf, "Mozilla Firefox", "firefox.exe"), Path.Combine(pf86, "Mozilla Firefox", "firefox.exe")]
+            : [Path.Combine(pf, "Google", "Chrome", "Application", "chrome.exe"), Path.Combine(pf86, "Google", "Chrome", "Application", "chrome.exe"), Path.Combine(local, "Google", "Chrome", "Application", "chrome.exe")];
+
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
+    private static int CompareVersionStrings(string a, string b)
+    {
+        var pa = a.Replace('_', '.').Split('.');
+        var pb = b.Replace('_', '.').Split('.');
+        int max = Math.Max(pa.Length, pb.Length);
+        for (int i = 0; i < max; i++)
+        {
+            long va = i < pa.Length && long.TryParse(pa[i], out var x) ? x : 0;
+            long vb = i < pb.Length && long.TryParse(pb[i], out var y) ? y : 0;
+            if (va != vb) return va.CompareTo(vb);
+        }
+        return StringComparer.OrdinalIgnoreCase.Compare(a, b);
+    }
+
+    private static long ComputePathSize(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) return new FileInfo(path).Length;
+            if (!Directory.Exists(path)) return 0;
+            long total = 0;
+            foreach (var f in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+            {
+                try { total += new FileInfo(f).Length; } catch { }
+            }
+            return total;
+        }
+        catch { return 0; }
     }
 
     private static void CollectStringArray(JsonElement obj, string property, List<string> sink)

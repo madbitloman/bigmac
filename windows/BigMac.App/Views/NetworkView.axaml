@@ -1,0 +1,73 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="BigMac.App.Views.NetworkView">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="26,22" Spacing="16" HorizontalAlignment="Stretch">
+      <!-- Header -->
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="4">
+          <TextBlock Text="Network &amp; Firewall" Classes="pane-title" />
+          <TextBlock Text="Live TCP/UDP sockets with binary risk scoring, process isolation, and one-click Windows Firewall &amp; hosts blocking." Classes="muted" />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button x:Name="ChipAll" Content="All sockets" Classes="chip active" Tag="all" Click="OnFilterClick" />
+          <Button x:Name="ChipFlagged" Content="Flagged" Classes="chip" Tag="flagged" Click="OnFilterClick" />
+          <Button Content="Snapshot" Classes="primary" Click="OnSnapshotClick" />
+        </StackPanel>
+      </Grid>
+
+      <!-- Inline Process Isolate / Terminate Confirmation -->
+      <Border x:Name="ProcConfirmCard"
+              Classes="card"
+              BorderBrush="{DynamicResource RedBrush}"
+              IsVisible="False">
+        <StackPanel Spacing="8">
+          <TextBlock x:Name="ProcConfirmTitle" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource RedBrush}" />
+          <TextBlock x:Name="ProcConfirmDetail" Classes="mono" FontSize="11.5" TextWrapping="Wrap" />
+          <TextBlock x:Name="ProcConfirmNote" Classes="muted" FontSize="12" TextWrapping="Wrap" />
+          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+            <Button Content="Cancel" Classes="ghost" Click="OnCancelProcConfirmClick" />
+            <Button x:Name="ProcConfirmPrimaryBtn" Content="Confirm" Classes="danger" Click="OnConfirmProcPrimaryClick" />
+            <Button x:Name="ProcConfirmBlockIpBtn" Content="Pause &amp; Block IP" Classes="danger" IsVisible="False" Click="OnConfirmProcIsolateAndBlockClick" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <!-- Traffic Filter Card -->
+      <Border Classes="card">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="Windows Firewall &amp; Hosts Traffic Filter" Classes="card-title" VerticalAlignment="Center" />
+            <Button Grid.Column="1" Content="Revert all rules" Classes="ghost" Click="OnRevertAllClick" />
+          </Grid>
+          <Grid ColumnDefinitions="192,8,*,8,168,8,Auto">
+            <ComboBox x:Name="RuleKindBox" SelectedIndex="0" HorizontalAlignment="Stretch">
+              <ComboBoxItem Content="IP / CIDR (Firewall)" />
+              <ComboBoxItem Content="Domain (Hosts)" />
+            </ComboBox>
+            <TextBox x:Name="RuleTargetBox" Grid.Column="2" Watermark="185.220.101.42 or telemetry.example.com" />
+            <TextBox x:Name="RuleNoteBox" Grid.Column="4" Watermark="Reason (optional)" />
+            <Button Grid.Column="6" Content="Block" Classes="danger" Click="OnAddRuleClick" />
+          </Grid>
+          <StackPanel x:Name="RulesList" Spacing="6" />
+        </StackPanel>
+      </Border>
+
+      <!-- Empty state -->
+      <Border x:Name="EmptyState" Classes="card" Padding="28">
+        <StackPanel HorizontalAlignment="Center" Spacing="12" MaxWidth="440">
+          <Border CornerRadius="10" ClipToBounds="True" Height="150" Width="260" HorizontalAlignment="Center" BorderBrush="{DynamicResource SubtleBorderBrush}" BorderThickness="1">
+            <Image Source="avares://BigMac/Assets/empty_network_dark.jpg" Stretch="UniformToFill" />
+          </Border>
+          <TextBlock Text="Inspect active network connections" Classes="card-title" HorizontalAlignment="Center" />
+          <TextBlock Text="Click Snapshot to inspect TCP/UDP sockets, executable paths, and risk signals (unsigned temp binaries, LOLBins, C2 ports)."
+                     Classes="muted" TextAlignment="Center" TextWrapping="Wrap" />
+          <Button Content="Take Network Snapshot" Classes="primary" HorizontalAlignment="Center" Click="OnSnapshotClick" />
+        </StackPanel>
+      </Border>
+
+      <!-- Connections List -->
+      <StackPanel x:Name="ConnectionsList" Spacing="8" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

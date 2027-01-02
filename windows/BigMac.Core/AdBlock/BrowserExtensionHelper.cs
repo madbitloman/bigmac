@@ -47,6 +47,12 @@ public static class BrowserExtensionHelper
             ("vivaldi", "Vivaldi", "Chromium", "vivaldi://extensions",
                 Path.Combine(local, "Vivaldi", "User Data"),
                 "Open vivaldi://extensions, enable Developer mode, click Load unpacked, and select the BrowserExtension folder."),
+            ("opera", "Opera", "Chromium", "opera://extensions",
+                Path.Combine(roaming, "Opera Software", "Opera Stable"),
+                "Open opera://extensions, enable Developer mode, click Load unpacked, and select the BrowserExtension folder."),
+            ("opera-gx", "Opera GX", "Chromium", "opera://extensions",
+                Path.Combine(roaming, "Opera Software", "Opera GX Stable"),
+                "Open opera://extensions, enable Developer mode, click Load unpacked, and select the BrowserExtension folder."),
             ("firefox", "Mozilla Firefox", "Gecko", "about:debugging#/runtime/this-firefox",
                 Path.Combine(roaming, "Mozilla", "Firefox", "Profiles"),
                 "Open about:debugging, click This Firefox → Load Temporary Add-on, and choose manifest.json inside BrowserExtension.")

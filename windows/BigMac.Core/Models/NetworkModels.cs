@@ -13,7 +13,14 @@ public sealed record ConnectionEntry(
     string State,
     string Signer,
     RiskLevel Risk,
-    IReadOnlyList<string> Signals);
+    IReadOnlyList<string> Signals,
+    bool IsSuspended = false);
+
+public sealed record ProcessActionOutcome(
+    bool Ok,
+    int Pid,
+    string Action,
+    string Message);
 
 public enum TrafficRuleKind
 {

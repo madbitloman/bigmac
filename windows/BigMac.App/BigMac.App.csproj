@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>13</LangVersion>
+    <Version>0.4.0</Version>
+    <AssemblyName>BigMac</AssemblyName>
+    <RootNamespace>BigMac.App</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BigMac.Core\BigMac.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.2.5" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.2.5" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.5" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.2.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\AppIcon.ico" />
+    <AvaloniaResource Include="..\..\Resources\AppIcon.png" Link="Assets\AppIcon.png" />
+    <AvaloniaResource Include="..\..\Resources\Assets\empty_clean_dark.jpg" Link="Assets\empty_clean_dark.jpg" />
+    <AvaloniaResource Include="..\..\Resources\Assets\empty_clean_light.jpg" Link="Assets\empty_clean_light.jpg" />
+    <AvaloniaResource Include="..\..\Resources\Assets\empty_duplicates.png" Link="Assets\empty_duplicates.png" />
+    <AvaloniaResource Include="..\..\Resources\Assets\empty_network_dark.jpg" Link="Assets\empty_network_dark.jpg" />
+    <AvaloniaResource Include="..\..\Resources\Assets\empty_network_light.jpg" Link="Assets\empty_network_light.jpg" />
+    <AvaloniaResource Include="..\..\Resources\Assets\empty_security.png" Link="Assets\empty_security.png" />
+    <AvaloniaResource Include="..\..\Resources\Assets\purge_sweep\*.png" Link="Assets\purge_sweep\%(Filename)%(Extension)" />
+    <AvaloniaResource Include="..\..\Resources\Assets\purge_airlock\*.png" Link="Assets\purge_airlock\%(Filename)%(Extension)" />
+    <AvaloniaResource Include="..\..\Resources\Assets\purge_shred\*.png" Link="Assets\purge_shred\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\..\Resources\hosts-blocklist.txt" Link="Resources\hosts-blocklist.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </Content>
+  </ItemGroup>
+</Project>

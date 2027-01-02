@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Net;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
 using BigMac.Core.Models;
 
@@ -7,10 +9,13 @@ namespace BigMac.Core.Network;
 
 /// <summary>
 /// Captures active TCP/UDP connections on Windows via `netstat -ano` + process lookup + risk scoring
-/// (binary location, Authenticode signer, listening on all interfaces, risky remote ports, LOLBins).
+/// (binary location, Authenticode signer, listening on all interfaces, risky remote ports, LOLBins),
+/// and provides guarded process isolation (NtSuspendProcess / NtResumeProcess) and termination (Process.Kill).
 /// </summary>
 public sealed partial class ConnectionMonitor
 {
+    private const uint PROCESS_SUSPEND_RESUME = 0x0800;
+
     private static readonly HashSet<int> HighRiskPorts = [4444, 4445, 1337, 31337, 5555, 6667, 6697, 8443, 9001, 9050];
 
     private static readonly HashSet<string> LolBinNames = new(StringComparer.OrdinalIgnoreCase)
@@ -18,6 +23,31 @@ public sealed partial class ConnectionMonitor
         "powershell", "pwsh", "cmd", "mshta", "rundll32", "regsvr32", "certutil",
         "bitsadmin", "wscript", "cscript", "curl", "msiexec", "installutil"
     };
+
+    private static readonly HashSet<string> ProtectedProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "system", "idle", "system idle", "smss", "csrss", "wininit", "services",
+        "lsass", "svchost", "winlogon", "dwm", "explorer", "registry",
+        "memory compression", "fontdrvhost", "sihost", "runtimebroker",
+        "securityhealthservice", "msmpeng", "bigmac"
+    };
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [SupportedOSPlatform("windows")]
+    private static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, int processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [SupportedOSPlatform("windows")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("ntdll.dll")]
+    [SupportedOSPlatform("windows")]
+    private static extern int NtSuspendProcess(IntPtr processHandle);
+
+    [DllImport("ntdll.dll")]
+    [SupportedOSPlatform("windows")]
+    private static extern int NtResumeProcess(IntPtr processHandle);
 
     [GeneratedRegex(@"^\s*(TCP|UDP)\s+(\S+)\s+(\S+)\s+(\S+)?\s*(\d+)\s*$", RegexOptions.CultureInvariant)]
     private static partial Regex NetstatLineRegex();
@@ -33,6 +63,157 @@ public sealed partial class ConnectionMonitor
             var pidInfo = SnapshotProcessInfo();
             return ParseNetstatOutput(output, pidInfo);
         }, ct);
+    }
+
+    // MARK: - Guarded Process Isolation (NtSuspendProcess / NtResumeProcess) & Termination
+
+    /// <summary>
+    /// Enforces hard guardrails against suspending or terminating protected OS PIDs, self PID, or critical system processes.
+    /// </summary>
+    public static bool ValidateProcessTarget(
+        int pid,
+        string? processName,
+        out string refusalReason,
+        int? currentPidOverride = null)
+    {
+        refusalReason = string.Empty;
+        if (pid <= 4)
+        {
+            refusalReason = $"Refused: PID {pid} is a protected system process.";
+            return false;
+        }
+
+        int selfPid = currentPidOverride ?? Environment.ProcessId;
+        if (pid == selfPid)
+        {
+            refusalReason = "Refused: cannot isolate or terminate BigMac's own process.";
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(processName))
+        {
+            var stem = Path.GetFileNameWithoutExtension(processName.Trim());
+            if (ProtectedProcessNames.Contains(stem))
+            {
+                refusalReason = $"Refused: '{processName}' is a protected Windows system process.";
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Suspends (freezes) a suspicious process using Windows NtSuspendProcess.
+    /// Guarded cleanly on non-Windows platforms so cross-platform tests never crash.
+    /// </summary>
+    public static ProcessActionOutcome SuspendProcess(int pid, string? processName = null, bool dryRun = false, int? currentPidOverride = null)
+    {
+        if (!ValidateProcessTarget(pid, processName, out var reason, currentPidOverride))
+            return new ProcessActionOutcome(false, pid, "isolate", reason);
+
+        if (dryRun)
+            return new ProcessActionOutcome(true, pid, "isolate", $"Isolated {processName ?? $"PID {pid}"} (PID {pid}) — paused.");
+
+        if (!OperatingSystem.IsWindows())
+            return new ProcessActionOutcome(false, pid, "isolate", "Process suspension (NtSuspendProcess) is only available on Windows.");
+
+        var handle = OpenProcess(PROCESS_SUSPEND_RESUME, false, pid);
+        if (handle == IntPtr.Zero)
+        {
+            int err = Marshal.GetLastWin32Error();
+            return new ProcessActionOutcome(false, pid, "isolate", $"Could not open PID {pid} for suspend (Win32 error {err} — may require Administrator privileges).");
+        }
+
+        try
+        {
+            int status = NtSuspendProcess(handle);
+            if (status != 0)
+                return new ProcessActionOutcome(false, pid, "isolate", $"NtSuspendProcess failed for PID {pid} (NTSTATUS 0x{status:X8}).");
+
+            return new ProcessActionOutcome(true, pid, "isolate", $"Isolated {processName ?? $"PID {pid}"} (PID {pid}) — process suspended.");
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    /// <summary>
+    /// Resumes a previously suspended process using Windows NtResumeProcess.
+    /// </summary>
+    public static ProcessActionOutcome ResumeProcess(int pid, string? processName = null, bool dryRun = false, int? currentPidOverride = null)
+    {
+        if (!ValidateProcessTarget(pid, processName, out var reason, currentPidOverride))
+            return new ProcessActionOutcome(false, pid, "resume", reason);
+
+        if (dryRun)
+            return new ProcessActionOutcome(true, pid, "resume", $"Resumed {processName ?? $"PID {pid}"} (PID {pid}).");
+
+        if (!OperatingSystem.IsWindows())
+            return new ProcessActionOutcome(false, pid, "resume", "Process resume (NtResumeProcess) is only available on Windows.");
+
+        var handle = OpenProcess(PROCESS_SUSPEND_RESUME, false, pid);
+        if (handle == IntPtr.Zero)
+        {
+            int err = Marshal.GetLastWin32Error();
+            return new ProcessActionOutcome(false, pid, "resume", $"Could not open PID {pid} for resume (Win32 error {err}).");
+        }
+
+        try
+        {
+            int status = NtResumeProcess(handle);
+            if (status != 0)
+                return new ProcessActionOutcome(false, pid, "resume", $"NtResumeProcess failed for PID {pid} (NTSTATUS 0x{status:X8}).");
+
+            return new ProcessActionOutcome(true, pid, "resume", $"Resumed {processName ?? $"PID {pid}"} (PID {pid}).");
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    /// <summary>
+    /// Terminates a suspicious process via Process.Kill after enforcing protected PID and self-process guardrails.
+    /// </summary>
+    public static ProcessActionOutcome TerminateProcess(
+        int pid,
+        string? processName = null,
+        bool entireProcessTree = false,
+        bool dryRun = false,
+        int? currentPidOverride = null)
+    {
+        if (!ValidateProcessTarget(pid, processName, out var reason, currentPidOverride))
+            return new ProcessActionOutcome(false, pid, "terminate", reason);
+
+        if (dryRun)
+            return new ProcessActionOutcome(true, pid, "terminate", $"Terminated {processName ?? $"PID {pid}"} (PID {pid}).");
+
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            if (!ValidateProcessTarget(proc.Id, proc.ProcessName, out var liveReason, currentPidOverride))
+                return new ProcessActionOutcome(false, pid, "terminate", liveReason);
+
+            proc.Kill(entireProcessTree);
+            return new ProcessActionOutcome(true, pid, "terminate", $"Terminated {processName ?? proc.ProcessName} (PID {pid}).");
+        }
+        catch (ArgumentException)
+        {
+            return new ProcessActionOutcome(false, pid, "terminate", $"Process PID {pid} is no longer running.");
+        }
+        catch (Exception ex)
+        {
+            return new ProcessActionOutcome(false, pid, "terminate", $"Could not terminate PID {pid}: {ex.Message}");
+        }
+    }
+
+    public static bool IsBlockableRemoteAddress(string? addr)
+    {
+        if (string.IsNullOrWhiteSpace(addr)) return false;
+        if (addr is "*" or "0.0.0.0" or "::" or "127.0.0.1" or "::1") return false;
+        return IPAddress.TryParse(addr.Trim(), out var ip) && !IPAddress.IsLoopback(ip);
     }
 
     public static IReadOnlyList<ConnectionEntry> ParseNetstatOutput(

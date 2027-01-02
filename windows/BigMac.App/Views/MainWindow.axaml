@@ -1,0 +1,138 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:BigMac.App.Controls"
+        x:Class="BigMac.App.Views.MainWindow"
+        Title="BigMac for Windows"
+        Width="1160"
+        Height="740"
+        MinWidth="920"
+        MinHeight="600"
+        Icon="avares://BigMac/Assets/AppIcon.ico"
+        WindowStartupLocation="CenterScreen">
+  <Grid>
+  <Grid ColumnDefinitions="238,*">
+    <!-- Left Sidebar -->
+    <Border Grid.Column="0"
+            Background="{DynamicResource SidebarBrush}"
+            BorderBrush="{DynamicResource SubtleBorderBrush}"
+            BorderThickness="0,0,1,0"
+            Padding="12,16,12,12">
+      <DockPanel LastChildFill="True">
+        <!-- Footer -->
+        <Border DockPanel.Dock="Bottom"
+                BorderBrush="{DynamicResource SubtleBorderBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="4,12,4,2"
+                Margin="0,12,0,0">
+          <Grid ColumnDefinitions="Auto,*,Auto,Auto" VerticalAlignment="Center">
+            <Border Grid.Column="0" Width="22" Height="22" CornerRadius="5" ClipToBounds="True" Margin="0,0,8,0">
+              <Image Source="avares://BigMac/Assets/AppIcon.png" Stretch="UniformToFill" />
+            </Border>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+              <TextBlock Text="BigMac" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+              <TextBlock Text="Local, on demand" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
+            </StackPanel>
+            <Button Grid.Column="2"
+                    x:Name="ThemeToggleButton"
+                    Classes="ghost"
+                    Padding="7,4"
+                    Margin="4,0,4,0"
+                    ToolTip.Tip="Toggle Dark / Light appearance"
+                    Click="OnToggleThemeClick">
+              <TextBlock x:Name="ThemeToggleIcon" Text="☾" FontSize="12" />
+            </Button>
+            <Button Grid.Column="3"
+                    Classes="ghost"
+                    Padding="7,4"
+                    ToolTip.Tip="Settings"
+                    Click="OnOpenSettingsClick">
+              <TextBlock Text="⚙" FontSize="12" />
+            </Button>
+          </Grid>
+        </Border>
+
+        <!-- Navigation items -->
+        <StackPanel Spacing="2">
+          <Button x:Name="NavOverview" Classes="nav-item selected" Tag="overview" Click="OnNavClick">
+            <Grid ColumnDefinitions="20,*,Auto">
+              <TextBlock Grid.Column="0" Text="◎" FontSize="13" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1" Text="Overview" FontSize="13" VerticalAlignment="Center" />
+            </Grid>
+          </Button>
+
+          <TextBlock Text="CLEANUP" Classes="eyebrow" Margin="10,16,0,5" />
+
+          <Button x:Name="NavClean" Classes="nav-item" Tag="clean" Click="OnNavClick">
+            <Grid ColumnDefinitions="20,*,Auto">
+              <TextBlock Grid.Column="0" Text="✦" FontSize="12" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1" Text="Clean" FontSize="13" VerticalAlignment="Center" />
+              <Border x:Name="CleanBadgeBorder" Grid.Column="2" Background="{DynamicResource SurfaceElevatedBrush}" CornerRadius="4" Padding="5,1" IsVisible="False">
+                <TextBlock x:Name="CleanBadgeText" FontSize="10.5" FontFamily="Cascadia Mono, Consolas, Menlo, monospace" Foreground="{DynamicResource TextSecondaryBrush}" />
+              </Border>
+            </Grid>
+          </Button>
+
+          <Button x:Name="NavDuplicates" Classes="nav-item" Tag="duplicates" Click="OnNavClick">
+            <Grid ColumnDefinitions="20,*,Auto">
+              <TextBlock Grid.Column="0" Text="⧉" FontSize="12" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1" Text="Duplicates" FontSize="13" VerticalAlignment="Center" />
+            </Grid>
+          </Button>
+
+          <Button x:Name="NavApps" Classes="nav-item" Tag="apps" Click="OnNavClick">
+            <Grid ColumnDefinitions="20,*,Auto">
+              <TextBlock Grid.Column="0" Text="⊞" FontSize="12" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1" Text="Apps" FontSize="13" VerticalAlignment="Center" />
+            </Grid>
+          </Button>
+
+          <TextBlock Text="PROTECTION" Classes="eyebrow" Margin="10,16,0,5" />
+
+          <Button x:Name="NavAdBlock" Classes="nav-item" Tag="adblock" Click="OnNavClick">
+            <Grid ColumnDefinitions="20,*,Auto">
+              <TextBlock Grid.Column="0" Text="⊘" FontSize="12" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1" Text="Ads &amp; Pop-ups" FontSize="13" VerticalAlignment="Center" />
+            </Grid>
+          </Button>
+
+          <Button x:Name="NavNetwork" Classes="nav-item" Tag="network" Click="OnNavClick">
+            <Grid ColumnDefinitions="20,*,Auto">
+              <TextBlock Grid.Column="0" Text="⇄" FontSize="12" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1" Text="Network" FontSize="13" VerticalAlignment="Center" />
+            </Grid>
+          </Button>
+
+          <Button x:Name="NavSecurity" Classes="nav-item" Tag="security" Click="OnNavClick">
+            <Grid ColumnDefinitions="20,*,Auto">
+              <TextBlock Grid.Column="0" Text="◈" FontSize="12" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1" Text="Security" FontSize="13" VerticalAlignment="Center" />
+              <Border x:Name="SecurityBadgeBorder" Grid.Column="2" Background="#33DF6B6B" CornerRadius="4" Padding="5,1" IsVisible="False">
+                <TextBlock x:Name="SecurityBadgeText" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource RedBrush}" />
+              </Border>
+            </Grid>
+          </Button>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- Main Content Area + Quiet Status Bar -->
+    <DockPanel Grid.Column="1" LastChildFill="True">
+      <Border DockPanel.Dock="Bottom"
+              BorderBrush="{DynamicResource SubtleBorderBrush}"
+              BorderThickness="0,1,0,0"
+              Background="{DynamicResource SidebarBrush}"
+              Padding="20,7">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock x:Name="StatusText" Grid.Column="0" Classes="muted" FontSize="11.5" VerticalAlignment="Center" />
+          <TextBlock x:Name="BusyIndicator" Grid.Column="1" Text="Working..." FontSize="11.5" Foreground="{DynamicResource AccentBrush}" IsVisible="False" VerticalAlignment="Center" />
+        </Grid>
+      </Border>
+
+      <ContentControl x:Name="PaneHost" />
+    </DockPanel>
+  </Grid>
+
+  <!-- Centered floating removal animation overlay (rotates purge_sweep / purge_airlock / purge_shred) -->
+  <controls:PurgeSweepBanner x:Name="PurgeOverlay" ZIndex="100" />
+  </Grid>
+</Window>

@@ -1,0 +1,43 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="BigMac.App.Views.DuplicatesView">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="26,22" Spacing="16" HorizontalAlignment="Stretch">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="4">
+          <TextBlock Text="Duplicates" Classes="pane-title" />
+          <TextBlock Text="Byte-identical SHA-256 verification. One copy is always kept." Classes="muted" />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button x:Name="PurgeButton" Content="Recycle duplicates" Classes="danger" Click="OnPurgeClick" IsEnabled="False" />
+          <Button Content="Scan" Classes="primary" Click="OnScanClick" />
+        </StackPanel>
+      </Grid>
+
+      <Border x:Name="SummaryCard" Classes="card" IsVisible="False">
+        <Grid ColumnDefinitions="*,*">
+          <StackPanel Grid.Column="0" Spacing="2">
+            <TextBlock Text="RECLAIMABLE" Classes="eyebrow" />
+            <TextBlock x:Name="ReclaimableFigure" Classes="figure" Foreground="{DynamicResource GreenBrush}" />
+          </StackPanel>
+          <StackPanel Grid.Column="1" Spacing="2">
+            <TextBlock Text="DUPLICATE GROUPS" Classes="eyebrow" />
+            <TextBlock x:Name="GroupCountFigure" Classes="figure" />
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <Border x:Name="EmptyState" Classes="card" Padding="28">
+        <StackPanel HorizontalAlignment="Center" Spacing="12" MaxWidth="420">
+          <Image Source="avares://BigMac/Assets/empty_duplicates.png" Height="112" Stretch="Uniform" />
+          <TextBlock Text="Find exact duplicate files" Classes="card-title" HorizontalAlignment="Center" />
+          <TextBlock Text="Matches by size, then a 64 KB head+tail partial hash, then full SHA-256. Never deletes the last remaining copy."
+                     Classes="muted" TextAlignment="Center" TextWrapping="Wrap" />
+          <Button Content="Scan User Folders" Classes="primary" HorizontalAlignment="Center" Click="OnScanClick" />
+        </StackPanel>
+      </Border>
+
+      <StackPanel x:Name="GroupsList" Spacing="12" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

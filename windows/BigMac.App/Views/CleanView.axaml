@@ -1,0 +1,68 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="BigMac.App.Views.CleanView">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="26,22" Spacing="16" HorizontalAlignment="Stretch">
+      <!-- Header -->
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="4">
+          <TextBlock Text="Smart Clean" Classes="pane-title" />
+          <TextBlock Text="Reversible cleanup to the Windows Recycle Bin plus Dev Cleaner for package caches, Docker, and Git worktrees." Classes="muted" />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button Content="Select safe" Classes="ghost" Click="OnSelectSafeClick" />
+          <Button x:Name="PurgeButton" Content="Move to Recycle Bin" Classes="danger" Click="OnPurgeClick" IsEnabled="False" />
+          <Button Content="Scan" Classes="primary" Click="OnScanClick" />
+        </StackPanel>
+      </Grid>
+
+      <!-- Summary Card -->
+      <Border x:Name="SummaryCard" Classes="card" IsVisible="False">
+        <StackPanel Spacing="12">
+          <Grid ColumnDefinitions="*,*,*">
+            <StackPanel Grid.Column="0" Spacing="2">
+              <TextBlock Text="RECLAIMABLE" Classes="eyebrow" />
+              <TextBlock x:Name="ReclaimableFigure" Classes="figure" Foreground="{DynamicResource GreenBrush}" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Spacing="2">
+              <TextBlock Text="SELECTED" Classes="eyebrow" />
+              <TextBlock x:Name="SelectedFigure" Classes="figure" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" Spacing="2">
+              <TextBlock Text="ITEMS" Classes="eyebrow" />
+              <TextBlock x:Name="ItemCountFigure" Classes="figure" />
+            </StackPanel>
+          </Grid>
+
+          <!-- Search & filter chips (including Dev toggle) -->
+          <Grid ColumnDefinitions="*,12,Auto">
+            <TextBox x:Name="SearchBox" Watermark="Filter items or paths..." TextChanged="OnSearchChanged" />
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+              <Button x:Name="ChipAll" Content="All" Classes="chip active" Tag="all" Click="OnFilterClick" />
+              <Button x:Name="ChipDev" Content="Dev" Classes="chip" Tag="dev" Click="OnFilterClick" />
+              <Button x:Name="ChipSafe" Content="Safe" Classes="chip" Tag="safe" Click="OnFilterClick" />
+              <Button x:Name="ChipReview" Content="Review" Classes="chip" Tag="review" Click="OnFilterClick" />
+              <Button x:Name="ChipSelected" Content="Selected" Classes="chip" Tag="selected" Click="OnFilterClick" />
+            </StackPanel>
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <!-- Empty state -->
+      <Border x:Name="EmptyState" Classes="card" Padding="28">
+        <StackPanel HorizontalAlignment="Center" Spacing="12" MaxWidth="460">
+          <Border CornerRadius="10" ClipToBounds="True" Height="160" Width="280" HorizontalAlignment="Center" BorderBrush="{DynamicResource SubtleBorderBrush}" BorderThickness="1">
+            <Image Source="avares://BigMac/Assets/empty_clean_dark.jpg" Stretch="UniformToFill" />
+          </Border>
+          <TextBlock Text="Ready to inspect caches and developer junk" Classes="card-title" HorizontalAlignment="Center" />
+          <TextBlock Text="BigMac scans %TEMP%, browser caches, npm/pnpm/yarn/NuGet/Cargo/Gradle/uv/pip/HuggingFace caches, Docker containers/volumes/VM disks, Git worktrees, crash dumps, old downloads, and large files only when you click Scan."
+                     Classes="muted" TextAlignment="Center" TextWrapping="Wrap" />
+          <Button Content="Run Smart Clean Scan" Classes="primary" HorizontalAlignment="Center" Click="OnScanClick" />
+        </StackPanel>
+      </Border>
+
+      <!-- Items List -->
+      <StackPanel x:Name="ItemsList" Spacing="8" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

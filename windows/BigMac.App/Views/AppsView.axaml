@@ -1,0 +1,26 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="BigMac.App.Views.AppsView">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="26,22" Spacing="16" HorizontalAlignment="Stretch">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Spacing="4">
+          <TextBlock Text="Installed Apps" Classes="pane-title" />
+          <TextBlock Text="Windows Uninstall registry entries, disk usage, and AppData leftover folders." Classes="muted" />
+        </StackPanel>
+        <Button Grid.Column="1" Content="Scan Apps" Classes="primary" VerticalAlignment="Center" Click="OnScanClick" />
+      </Grid>
+
+      <Border x:Name="EmptyState" Classes="card" Padding="28">
+        <StackPanel HorizontalAlignment="Center" Spacing="10" MaxWidth="420">
+          <TextBlock Text="Inspect installed Windows applications" Classes="card-title" HorizontalAlignment="Center" />
+          <TextBlock Text="Reads HKLM and HKCU Uninstall hives (64-bit &amp; WOW6432Node), surfaces official uninstallers, and identifies AppData leftovers."
+                     Classes="muted" TextAlignment="Center" TextWrapping="Wrap" />
+          <Button Content="Scan Installed Apps" Classes="primary" HorizontalAlignment="Center" Click="OnScanClick" />
+        </StackPanel>
+      </Border>
+
+      <StackPanel x:Name="AppsList" Spacing="8" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

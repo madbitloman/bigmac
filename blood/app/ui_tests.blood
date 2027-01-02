@@ -153,9 +153,22 @@ test "all 9 panes render cleanly in headless View across idle, scanning, and con
             },
         ]
         s.pending_audit_ext_idx = Option.Some(0u64)
+        s.honeypot_running = true
+        s.honeypot_tokens_burned = 2750u64
+        s.honeypot_probes = [core.HoneypotProbe {
+            id: 1u64,
+            timestamp_s: 1700000000,
+            method: "POST",
+            path: "/mcp",
+            rpc_method: "tools/call",
+            tool_name: "get_prod_vault_secrets",
+            user_agent: "ARTEX-Scanner-Sim/1.0",
+            round: 1u64,
+            est_tokens_burned: 2750u64,
+        }]
         s.pane = Pane.Audit
         let v_aud = ui.View.new<Msg>(2048u64, 1180.0, 780.0)
         draw_app(s, mut v_aud)
-        assert v_aud.node_count() > 45
+        assert v_aud.node_count() > 55
     }
 }

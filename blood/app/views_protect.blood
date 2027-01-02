@@ -496,9 +496,9 @@ pub fn draw_audit(s: AppState, mut v: ui.View<Msg>) {
     }
 
     let status = if s.audit_scanning {
-        "Running read-only security sweep…"
+        "Running ARTEX agent defense & host security sweep…"
     } else if !s.audit_scanned {
-        "Read-only sweep for persistence, firewall posture, SSH/AWS credentials, and browser extensions."
+        "ARTEX agent defense, MCP server hygiene, persistence, firewall posture, credentials, and browser extensions."
     } else {
         "${s.audit_findings.len()} observations · ${hi_n} high · ${md_n} medium"
     }
@@ -511,6 +511,65 @@ pub fn draw_audit(s: AppState, mut v: ui.View<Msg>) {
             v.button_styled("au_cp", "Copy Report", ghost, Msg.CopyBugReport)
         }
         v.button_styled("au_run", if s.audit_scanning { "Auditing…" } else { "Run audit" }, prim, Msg.ScanAudit)
+    }
+
+    // Opt-in Impossible-Tetris MCP Honeypot Card (strictly loopback 127.0.0.1 — traps automated LLM vulnerability scanners)
+    let hp_ct = v.style(style_text(13.5, C_TEXT, ui.FACE_SEMIBOLD))
+    let hp_mono = v.style(style_text(11.5, C_SECONDARY, ui.FACE_MONO))
+    let danger_hp = v.style(style_btn_danger())
+    v.col("au_hp", ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: card }) { mut v =>
+        v.row("auhp_top", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center }) { mut v =>
+            v.icon(
+                "auhp_ic",
+                if s.honeypot_running { "checkmark.shield.fill" } else { "shield.lefthalf.filled" },
+                ui.Size { w: 15.0, h: 15.0 },
+                ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: if s.honeypot_running { C_GREEN } else { C_SECONDARY } } },
+            )
+            v.col("auhp_c", ui.Box { w: ui.Sizing.Fill, gap: 1.5 }) { mut v =>
+                v.row("auhp_trow", ui.Box { w: ui.Sizing.Hug, gap: 8.0, align: ui.Align.Center }) { mut v =>
+                    v.text("auhp_t", "Impossible-Tetris MCP Honeypot", hp_ct)
+                    draw_pill_dot(
+                        mut v,
+                        "auhp_p",
+                        if s.honeypot_running { "Armed · 127.0.0.1:${s.honeypot_port}" } else { "Off" },
+                        if s.honeypot_running { C_GREEN } else { C_SECONDARY },
+                    )
+                }
+                v.text(
+                    "auhp_d",
+                    "Local decoy MCP vault endpoint that traps automated LLM vulnerability scanners in an unsolvable S/Z-tetromino parity loop.",
+                    sub,
+                )
+            }
+            if s.honeypot_running {
+                v.button_styled("auhp_cp", "Copy MCP URL", ghost, Msg.CopyHoneypotUrl)
+                v.button_styled("auhp_ts", "Test Trap", ghost, Msg.TestHoneypotTrap)
+                v.button_styled("auhp_tg", "Stop", danger_hp, Msg.ToggleHoneypot)
+            } else {
+                v.button_styled("auhp_tg", "Enable Honeypot", ghost, Msg.ToggleHoneypot)
+            }
+        }
+        if s.honeypot_running || !s.honeypot_probes.is_empty() {
+            draw_hairline(mut v, "auhp_hl")
+            v.row("auhp_st", ui.Box { w: ui.Sizing.Fill, gap: 22.0 }) { mut v =>
+                draw_fact(mut v, "hpf_ep", "Decoy MCP Endpoint", "http://127.0.0.1:${s.honeypot_port}/mcp")
+                draw_fact(mut v, "hpf_pr", "Probes Trapped", "${s.honeypot_probes.len()}")
+                draw_fact(mut v, "hpf_tk", "Est. Scanner Tokens Burned", "~${s.honeypot_tokens_burned}")
+            }
+            if !s.honeypot_probes.is_empty() {
+                let start_i = if s.honeypot_probes.len() > 4 { s.honeypot_probes.len() - 4 } else { 0u64 }
+                let pi = start_i
+                while pi < s.honeypot_probes.len() {
+                    let pr = s.honeypot_probes[pi]
+                    v.text(
+                        "auhp_pr_${pi}",
+                        "Trap #${pr.id} · ${pr.method} ${pr.path} (${pr.rpc_method} -> ${pr.tool_name}) · ${pr.user_agent} · Round ${pr.round}",
+                        hp_mono,
+                    )
+                    pi = pi + 1
+                }
+            }
+        }
     }
 
     // Inline Confirmations for Security Audit Actions (Process Isolate/Terminate, Persistence Isolate, Flagged Extension Remove)

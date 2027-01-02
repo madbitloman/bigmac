@@ -119,6 +119,10 @@ pub enum Msg {
     RequestAuditRemoveExt { idx: u64 },
     CancelAuditRemoveExt,
     ConfirmAuditRemoveExt,
+    // Impossible-Tetris MCP Honeypot
+    ToggleHoneypot,
+    TestHoneypotTrap,
+    CopyHoneypotUrl,
     // Settings & Diagnostics
     RefreshDiagnostics,
     CopyBugReport,
@@ -152,6 +156,13 @@ pub enum Job {
     ExecTerminatePID { pid: str, name: str, force: bool, refresh_audit: bool, home: str, db_path: str, user: str },
     ExecIsolatePersist { path: str, home: str, db_path: str, user: str },
     ExecRemoveAuditExt { ext_id: str, browser: str, remove_path: str, name: str, home: str, db_path: str, user: str },
+    ExecTestHoneypot { port: u16 },
+}
+
+pub enum HoneypotCmd {
+    Start { port: u16 },
+    Stop,
+    Shutdown,
 }
 
 pub struct PendingProcAction {
@@ -210,6 +221,9 @@ pub enum JobResult {
         is_error: bool,
         purge_summary: str,
     },
+    HoneypotStateChanged { running: bool, port: u16, error: str },
+    HoneypotProbeHit { probe: core.HoneypotProbe },
+    HoneypotTestDone { ok: bool, detail: str },
 }
 
 pub struct AppState {
@@ -291,6 +305,11 @@ pub struct AppState {
     audit_show_history: bool,
     pending_audit_persist_idx: Option<u64>,
     pending_audit_ext_idx: Option<u64>,
+    // Impossible-Tetris MCP Honeypot
+    honeypot_running: bool,
+    honeypot_port: u16,
+    honeypot_probes: Vec<core.HoneypotProbe>,
+    honeypot_tokens_burned: u64,
     // Diagnostics
     db_stats: core.StoreStats,
     recent_errors: Vec<core.ErrorLogRow>,
@@ -440,6 +459,10 @@ priv fn initial_state() -> AppState needs { std.sys.Env, std.sys.Clock } {
         audit_show_history: false,
         pending_audit_persist_idx: Option.None,
         pending_audit_ext_idx: Option.None,
+        honeypot_running: false,
+        honeypot_port: core.HONEYPOT_DEFAULT_PORT,
+        honeypot_probes: [],
+        honeypot_tokens_burned: 0u64,
         db_stats: core.StoreStats {
             path: db,
             size_bytes: 0u64,
@@ -579,7 +602,7 @@ priv fn copy_to_clipboard(text: str) needs { std.sys.Fs, std.sys.Process } {
 
 // MARK: - Background Worker Execution (Runs on `PoolTasks` Threads)
 
-priv fn run_worker_job(move job: Job) -> JobResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+priv fn run_worker_job(move job: Job) -> JobResult needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
     match move job {
         Job.InitAll { host, home, db_path } => {
             let sys = core.read_system_summary_for_host(host)
@@ -807,6 +830,15 @@ priv fn run_worker_job(move job: Job) -> JobResult needs { std.sys.Fs, std.sys.P
                 purge_summary: ps,
             }
         }
+        Job.ExecTestHoneypot { port } => {
+            let (ok, resp) = core.send_test_honeypot_probe(port)
+            let msg = if ok {
+                "Trap verified: simulated ARTEX MCP scanner received the Impossible-Tetris S/Z clearance loop."
+            } else {
+                resp
+            }
+            JobResult.HoneypotTestDone { ok: ok, detail: msg }
+        }
     }
 }
 
@@ -1023,6 +1055,38 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
+        JobResult.HoneypotStateChanged { running, port, error } => {
+            s.honeypot_running = running
+            s.honeypot_port = port
+            if !error.is_empty() {
+                s.banner = error
+                s.banner_is_error = true
+            } else if running {
+                s.banner = "Impossible-Tetris MCP Honeypot armed at http://127.0.0.1:${port}/mcp"
+                s.banner_is_error = false
+            } else {
+                s.banner = "Impossible-Tetris MCP Honeypot stopped."
+                s.banner_is_error = false
+            }
+        }
+        JobResult.HoneypotProbeHit { probe } => {
+            s.honeypot_tokens_burned = s.honeypot_tokens_burned + probe.est_tokens_burned
+            s.honeypot_probes.push(move probe)
+            if s.honeypot_probes.len() > 20 {
+                let trimmed: Vec<core.HoneypotProbe> = []
+                let i = s.honeypot_probes.len() - 20
+                while i < s.honeypot_probes.len() {
+                    trimmed.push(s.honeypot_probes[i].clone())
+                    i = i + 1
+                }
+                s.honeypot_probes = move trimmed
+            }
+            dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+        }
+        JobResult.HoneypotTestDone { ok, detail } => {
+            s.banner = detail
+            s.banner_is_error = !ok
+        }
     }
 }
 
@@ -1033,6 +1097,7 @@ priv fn on_msg(
     move msg: Msg,
     fast_tx: std.sync.Sink<Job>,
     heavy_tx: std.sync.Sink<Job>,
+    honey_tx: std.sync.Sink<HoneypotCmd>,
     results_ch: std.sync.Channel<JobResult>,
     mut _cmds: ui.Cmds<Msg>,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
@@ -1568,6 +1633,29 @@ priv fn on_msg(
                 }
             }
         }
+        Msg.ToggleHoneypot => {
+            if s.honeypot_running {
+                let _ = honey_tx.send(HoneypotCmd.Stop)
+                s.in_flight = s.in_flight + 1
+            } else {
+                let _ = honey_tx.send(HoneypotCmd.Start { port: s.honeypot_port })
+                s.in_flight = s.in_flight + 1
+            }
+        }
+        Msg.TestHoneypotTrap => {
+            if s.honeypot_running {
+                dispatch_fast(mut s, fast_tx, Job.ExecTestHoneypot { port: s.honeypot_port })
+            } else {
+                s.banner = "Enable the Impossible-Tetris MCP Honeypot first to test the trap."
+                s.banner_is_error = true
+            }
+        }
+        Msg.CopyHoneypotUrl => {
+            let url = "http://127.0.0.1:${s.honeypot_port}/mcp"
+            copy_to_clipboard(url)
+            s.banner = "Copied decoy MCP honeypot URL (${url}) to clipboard."
+            s.banner_is_error = false
+        }
 
         // Diagnostics & Settings
         Msg.RefreshDiagnostics => {
@@ -1885,11 +1973,66 @@ priv fn load_raw_asset(rel_name: str, expected_bytes: u64) -> Option<Vec<u8>> ne
     Option.None
 }
 
-priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, ui.WindowHost, std.tasks.Tasks } {
+/// Serves an active loopback Impossible-Tetris honeypot session until Stop or Shutdown is received (returns true on Shutdown).
+priv fn run_honeypot_session(
+    port: u16,
+    prx: std.sync.Receiver<HoneypotCmd>,
+    ptx: std.sync.Sink<JobResult>,
+    mut round: u64,
+    mut next_id: u64,
+    h_db: str,
+    h_home: str,
+    h_user: str,
+) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001u32 }, port: port }
+    let opts = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 32i32 }
+    let lfd = try {
+        let fd = std.sys.Net.listen(addr, opts)?
+        errdefer { let _ = try { std.sys.Net.close(move fd)? } catch { std.sys.IoError { .. } => () } }
+        std.sys.Net.set_nonblocking(fd, true)?
+        move fd
+    } catch {
+        std.sys.IoError { .. } => {
+            let _ = ptx.send(JobResult.HoneypotStateChanged { running: false, port: port, error: "Could not bind honeypot on 127.0.0.1:${port}." })
+            return false
+        }
+    }
+    defer { let _ = try { std.sys.Net.close(move lfd)? } catch { std.sys.IoError { .. } => () } }
+    let _ = ptx.send(JobResult.HoneypotStateChanged { running: true, port: port, error: "" })
+    loop {
+        match prx.try_recv() {
+            .Ok(cmd) => {
+                match cmd {
+                    HoneypotCmd.Stop => {
+                        let _ = ptx.send(JobResult.HoneypotStateChanged { running: false, port: port, error: "" })
+                        return false
+                    }
+                    HoneypotCmd.Shutdown => return true,
+                    HoneypotCmd.Start { .. } => {}
+                }
+            }
+            .Err(_) => {}
+        }
+        let acc: Option<std.os.Fd> = try { Option.Some(std.sys.Net.accept_nonblocking(lfd)?) } catch { std.sys.IoError { .. } => Option.None }
+        if move acc is Option.Some(cfd) {
+            if core.serve_honeypot_client(move cfd, round, next_id, h_db, h_home, h_user) is Option.Some(probe) {
+                round = round + 1u64
+                next_id = next_id + 1u64
+                let _ = ptx.send(JobResult.HoneypotProbeHit { probe: move probe })
+            }
+        } else {
+            std.sys.Clock.sleep(std.time.Duration { ns: 40000000i64 })
+        }
+    }
+}
+
+priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, ui.WindowHost, std.tasks.Tasks } {
     let fast_ch = std.sync.Channel.unbounded<Job>()
     defer std.sync.Channel.release(move fast_ch)
     let heavy_ch = std.sync.Channel.unbounded<Job>()
     defer std.sync.Channel.release(move heavy_ch)
+    let honey_ch = std.sync.Channel.unbounded<HoneypotCmd>()
+    defer std.sync.Channel.release(move honey_ch)
     let res_ch = std.sync.Channel.unbounded<JobResult>()
     defer std.sync.Channel.release(move res_ch)
 
@@ -1897,18 +2040,26 @@ priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std
     defer std.sync.Sink.release(move fast_tx)
     let heavy_tx = heavy_ch.sink()
     defer std.sync.Sink.release(move heavy_tx)
+    let honey_tx = honey_ch.sink()
+    defer std.sync.Sink.release(move honey_tx)
     let res_tx1 = res_ch.sink()
     defer std.sync.Sink.release(move res_tx1)
     let res_tx2 = res_tx1.share()
     defer std.sync.Sink.release(move res_tx2)
+    let res_tx3 = res_tx1.share()
+    defer std.sync.Sink.release(move res_tx3)
 
     let s = move state
-    // Kick off initial hardware + posture + SQLite read off-thread before window renders frame 1!
+    let h_home = s.home.clone()
+    let h_db = s.db_path.clone()
+    let h_user = s.user.clone()
+    // Kick off initial hardware + posture + history read off-thread before window renders frame 1!
     dispatch_fast(mut s, fast_tx, Job.InitAll { host: s.sys.hostname.clone(), home: s.home.clone(), db_path: s.db_path.clone() })
 
     let exit_code: u8 = 0u8
     fast_ch.with_receiver { fast_rx =>
         heavy_ch.with_receiver { heavy_rx =>
+          honey_ch.with_receiver { honey_rx =>
             scope {
                 let w_fast = fork {
                     let frx = fast_rx.share()
@@ -1932,6 +2083,27 @@ priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std
                         let _ = htx_res.send(move out)
                     }
                 }
+                let w_honey = fork {
+                    let prx = honey_rx.share()
+                    defer std.sync.Receiver.release(move prx)
+                    let ptx = res_tx3.share()
+                    defer std.sync.Sink.release(move ptx)
+                    let round: u64 = 1u64
+                    let next_id: u64 = 1u64
+                    loop {
+                        let cmd = try { prx.recv()? } catch { std.sync.ChannelClosed {} => break }
+                        match cmd {
+                            HoneypotCmd.Start { port } => {
+                                let quit = run_honeypot_session(port, prx, ptx, mut round, mut next_id, h_db, h_home, h_user)
+                                if quit { break }
+                            }
+                            HoneypotCmd.Stop => {
+                                let _ = ptx.send(JobResult.HoneypotStateChanged { running: false, port: core.HONEYPOT_DEFAULT_PORT, error: "" })
+                            }
+                            HoneypotCmd.Shutdown => break,
+                        }
+                    }
+                }
 
                 let r = ui.app.Runner.open<ui.app.Main, Msg>()
                 defer r.close()
@@ -1946,8 +2118,8 @@ priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std
                     if (s.pane is Pane.Overview) || ((s.pane is Pane.Network) && s.net_live) {
                         r.sh.every("telemetry_tick", std.time.Duration { ns: 2000000000i64 }, Msg.Tick)
                     }
-                    if s.in_flight > 0 {
-                        r.sh.every("worker_poll", std.time.Duration { ns: 50000000i64 }, Msg.PollResults)
+                    if s.in_flight > 0 || s.honeypot_running {
+                        r.sh.every("worker_poll", std.time.Duration { ns: if s.in_flight > 0 { 50000000i64 } else { 250000000i64 } }, Msg.PollResults)
                     }
                     if s.burger_playing || s.purge_playing || s.purge_hold_ticks > 0 {
                         r.sh.every("anim_tick", std.time.Duration { ns: 42000000i64 }, Msg.AnimTick)
@@ -2020,7 +2192,7 @@ priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std
                             }
                             .On { slot, msg } => {
                                 let sink = r.begin_on_any(slot)
-                                on_msg(mut s, move msg, fast_tx, heavy_tx, res_ch, mut sink)
+                                on_msg(mut s, move msg, fast_tx, heavy_tx, honey_tx, res_ch, mut sink)
                                 pump = r.end_on_any(slot, move sink)
                             }
                             .ShellChange { .. } => {
@@ -2034,9 +2206,13 @@ priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std
 
                 fast_ch.close()
                 heavy_ch.close()
+                let _ = honey_tx.send(HoneypotCmd.Shutdown)
+                honey_ch.close()
                 std.tasks.Task.join_ok(move w_fast)
                 std.tasks.Task.join_ok(move w_heavy)
+                std.tasks.Task.join_ok(move w_honey)
             }
+          }
         }
     }
     exit_code

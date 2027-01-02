@@ -1,0 +1,641 @@
+namespace core
+
+// MARK: - ARTEX-Class Autonomous AI Red-Team Agent Defense Audit (1-to-1 `AgentDefenseAudit.swift`)
+// Strictly read-only and privacy-preserving: NEVER reads, logs, or exports secret credential values.
+
+priv fn offensive_tools_table() -> Vec<(str, str)> {
+    [
+        ("artex", "autonomous red-team agent framework"),
+        ("cyberstrike", "autonomous AI offensive framework"),
+        ("pentagi", "autonomous pentesting agent framework"),
+        ("sliver", "C2 implant/server framework"),
+        ("msfconsole", "Metasploit exploitation framework"),
+        ("nuclei", "automated vulnerability scanner"),
+        ("masscan", "high-speed network port scanner"),
+        ("chisel", "TCP/UDP reverse tunnel"),
+        ("frpc", "Fast Reverse Proxy client tunnel"),
+        ("frps", "Fast Reverse Proxy server"),
+        ("ngrok", "internet reverse tunnel"),
+        ("mitmproxy", "interactive HTTPS interception proxy"),
+        ("mitmdump", "headless HTTPS interception proxy"),
+        ("bettercap", "network attack & MITM framework"),
+        ("sqlmap", "automated SQL injection tool"),
+        ("hydra", "network credential brute-forcer"),
+    ]
+}
+
+priv fn sensitive_port_desc(port: u64) -> str {
+    if port == 2375 { "Unencrypted Docker daemon API" }
+    else if port == 2376 { "Docker daemon API" }
+    else if port == 5432 { "PostgreSQL database" }
+    else if port == 6379 { "Redis server" }
+    else if port == 8888 { "Jupyter Notebook / Lab" }
+    else if port == 9222 { "Chrome/Chromium DevTools Protocol (CDP)" }
+    else if port == 9229 { "Node.js V8 Inspector debugger" }
+    else if port == 11434 { "Ollama local LLM API" }
+    else if port == 27017 { "MongoDB database" }
+    else { "" }
+}
+
+/// Runs all 4 ARTEX Agent Defense surfaces and returns findings ready for Security Audit.
+pub fn scan_agent_defense(
+    home: str,
+    has_prev: bool,
+    prev_hashes: Map<str, str>,
+    stopped_map: Map<str, bool>,
+) -> Vec<AuditFinding> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<AuditFinding> = []
+    for f in scan_access_debt(home, has_prev, prev_hashes) { out.push(f.clone()) }
+    for f in scan_mcp_configs(home, has_prev, prev_hashes) { out.push(f.clone()) }
+    let procs = read_process_command_lines()
+    for f in scan_live_agentic_activity(procs, stopped_map, has_prev, prev_hashes) { out.push(f.clone()) }
+    let socks = scan_network_sockets()
+    for f in scan_exposed_local_services(socks, stopped_map, has_prev, prev_hashes) { out.push(f.clone()) }
+    out
+}
+
+// MARK: - 1. Credential & Access-Debt Hygiene
+
+priv fn read_file_prefix(path: str, max_bytes: u64) -> str needs { std.sys.Fs } {
+    let bytes = try {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer {
+            let _ = try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => () }
+        }
+        let buf = std.bytes.Bytes.with_capacity(max_bytes)
+        let _ = std.sys.Fs.read_some(fd, mut buf)?
+        buf.to_str() ?? ""
+    } catch {
+        _ => "",
+    }
+    bytes
+}
+
+priv fn has_ak_prefix(text: str) -> bool {
+    let needle = "AKIA"
+    let pos: u64 = 0
+    while pos + 20 <= text.len() {
+        let hit = try { text.find_from(needle, pos)? } catch { std.NotFound { .. } => return false }
+        if hit + 20 <= text.len() {
+            let all_ok = true
+            let i = hit + 4
+            while i < hit + 20 {
+                let b = text.byte(i)
+                let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8)
+                if !ok { all_ok = false; break }
+                i = i + 1
+            }
+            if all_ok { return true }
+        }
+        pos = hit + 4
+    }
+    false
+}
+
+/// Checks PEM / OpenSSH key header metadata ONLY (never reads or outputs key material).
+pub fn is_unencrypted_ssh_header(head: str) -> bool {
+    if !head.contains("-----BEGIN") || !head.contains("PRIVATE KEY-----") { return false }
+    if head.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----") { return false }
+    if head.contains("Proc-Type: 4,ENCRYPTED") { return false }
+    if head.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
+        // Base64 of "openssh-key-v1\0\0\0\0\x04none" begins with "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU"
+        let compact = std.bytes.Bytes.new()
+        for line in head.lines() {
+            let l = line.trim()
+            if !l.starts_with("-----") {
+                for b in std.bytes.of_str(l) { compact.push_byte(b) }
+            }
+        }
+        let b64 = compact.to_str() ?? ""
+        return b64.starts_with("b3BlbnNzaC1rZXktdjEAAAAABG5vbmU")
+    }
+    true
+}
+
+pub fn scan_access_debt(home: str, has_prev: bool, prev_hashes: Map<str, str>) -> Vec<AuditFinding> needs { std.sys.Fs } {
+    let out: Vec<AuditFinding> = []
+
+    // A. ~/.ssh directory and private keys
+    let ssh_dir = "${home}/.ssh"
+    if is_real_dir(ssh_dir) {
+        let dir_mode = try { std.sys.Fs.stat(ssh_dir)?.mode } catch { std.sys.IoError { .. } => 0u16 }
+        if (dir_mode & 63u16) != 0u16 {
+            out.push(make_audit_finding(
+                "agent:ssh:dir-perms",
+                "Agent Defense",
+                "~/.ssh has overly broad permissions",
+                "Directory is readable by group/others — tighten with `chmod 700 ~/.ssh` (ATT&CK T1552.004)",
+                RiskLevel.Medium,
+                ssh_dir,
+                has_prev,
+                prev_hashes,
+            ))
+        }
+        let keys = try { std.sys.Fs.list(ssh_dir)? } catch { std.sys.IoError { .. } => [] }
+        for k in keys {
+            if k.name.ends_with(".pub") || k.name == "known_hosts" || k.name == "known_hosts.old"
+                || k.name == "config" || k.name == "authorized_keys" || k.name == "environment" {
+                continue
+            }
+            let kp = std.path.join(ssh_dir, k.name)
+            let st = try { std.sys.Fs.stat(kp)? } catch { std.sys.IoError { .. } => continue }
+            if !(st.kind is std.sys.FileKind.File) { continue }
+            let head = read_file_prefix(kp, 512u64)
+            let is_key = head.contains("-----BEGIN") && head.contains("PRIVATE KEY-----")
+            let loose = (st.mode & 63u16) != 0u16
+            let unenc = is_key && is_unencrypted_ssh_header(head)
+            if loose && is_key {
+                out.push(make_audit_finding(
+                    "agent:ssh:key:${k.name}",
+                    "Agent Defense",
+                    "SSH private key ~/.ssh/${k.name} is world/group readable",
+                    "Tighten with `chmod 600 ~/.ssh/${k.name}`${if unenc { " and add a passphrase" } else { "" }} (ATT&CK T1552.004)",
+                    RiskLevel.High,
+                    kp,
+                    has_prev,
+                    prev_hashes,
+                ))
+            } else if unenc {
+                out.push(make_audit_finding(
+                    "agent:ssh:unenc:${k.name}",
+                    "Agent Defense",
+                    "Unencrypted SSH private key: ~/.ssh/${k.name}",
+                    "Private SSH key has no passphrase — any infostealer or autonomous agent can reuse it immediately",
+                    RiskLevel.Low,
+                    kp,
+                    has_prev,
+                    prev_hashes,
+                ))
+            }
+        }
+    }
+
+    // B. ~/.aws/credentials static long-lived AKIA keys & loose permissions
+    let aws_creds = "${home}/.aws/credentials"
+    if path_exists(aws_creds) {
+        let aws_mode = try { std.sys.Fs.stat(aws_creds)?.mode } catch { std.sys.IoError { .. } => 0u16 }
+        let loose = (aws_mode & 63u16) != 0u16
+        let text = read_file_prefix(aws_creds, 32768u64)
+        let has_akia = has_ak_prefix(text)
+        let sev = if loose { RiskLevel.High } else { RiskLevel.Medium }
+        let note = if has_akia {
+            "Contains long-lived static AWS access keys (AKIA…) — high-value target for infostealer-to-agent takeover; prefer AWS SSO"
+        } else {
+            "Static AWS credentials file on disk — prefer short-lived AWS SSO / Identity Center tokens"
+        }
+        out.push(make_audit_finding("agent:aws:credentials", "Agent Defense", "Static AWS credentials on disk", note, sev, aws_creds, has_prev, prev_hashes))
+    }
+
+    // C. Plaintext credential files (~/.netrc, ~/.git-credentials, ~/.pypirc)
+    let plain_files: Vec<(str, str)> = [
+        (".netrc", "Plaintext ~/.netrc credentials"),
+        (".git-credentials", "Plaintext ~/.git-credentials tokens"),
+        (".pypirc", "Plaintext ~/.pypirc package registry tokens"),
+    ]
+    for pf in plain_files {
+        let p = "${home}/${pf.0}"
+        let st = try { std.sys.Fs.stat(p)? } catch { std.sys.IoError { .. } => continue }
+        if !(st.kind is std.sys.FileKind.File) || st.len == 0 { continue }
+        let loose = (st.mode & 63u16) != 0u16
+        out.push(make_audit_finding(
+            "agent:plaintext:${pf.0}",
+            "Agent Defense",
+            pf.1,
+            if loose { "Plaintext credentials readable by group/others — tighten to chmod 600 or migrate to Keychain" } else { "Plaintext credentials on disk can be harvested immediately by infostealers or automated agents" },
+            if loose { RiskLevel.High } else { RiskLevel.Low },
+            p,
+            has_prev,
+            prev_hashes,
+        ))
+    }
+
+    // D. ~/.npmrc plaintext _authToken
+    let npmrc = "${home}/.npmrc"
+    if path_exists(npmrc) {
+        let npm_mode = try { std.sys.Fs.stat(npmrc)?.mode } catch { std.sys.IoError { .. } => 0u16 }
+        let text = read_file_prefix(npmrc, 16384u64)
+        if text.contains("_authToken=") {
+            let loose = (npm_mode & 63u16) != 0u16
+            out.push(make_audit_finding(
+                "agent:plaintext:npmrc",
+                "Agent Defense",
+                "Plaintext npm registry token (~/.npmrc)",
+                "npm _authToken stored in plaintext on disk (supply-chain takeover target)",
+                if loose { RiskLevel.High } else { RiskLevel.Low },
+                npmrc,
+                has_prev,
+                prev_hashes,
+            ))
+        }
+    }
+
+    // E. ~/.docker/config.json raw base64 auth without osxkeychain credsStore
+    let docker_cfg = "${home}/.docker/config.json"
+    if path_exists(docker_cfg) {
+        let text = read_file_prefix(docker_cfg, 32768u64)
+        let has_store = text.contains("\"credsStore\"") && !text.contains("\"credsStore\":\"\"") && !text.contains("\"credsStore\": \"\"")
+        if text.contains("\"auth\"") && !has_store {
+            out.push(make_audit_finding(
+                "agent:docker:raw-auth",
+                "Agent Defense",
+                "Unencrypted Docker registry credentials",
+                "Base64-encoded registry passwords in ~/.docker/config.json without macOS Keychain (credsStore: osxkeychain)",
+                RiskLevel.Medium,
+                docker_cfg,
+                has_prev,
+                prev_hashes,
+            ))
+        }
+    }
+
+    // F. ~/.kube/config loose permissions
+    let kube_cfg = "${home}/.kube/config"
+    if path_exists(kube_cfg) {
+        let kube_mode = try { std.sys.Fs.stat(kube_cfg)?.mode } catch { std.sys.IoError { .. } => 0u16 }
+        if (kube_mode & 63u16) != 0u16 {
+            out.push(make_audit_finding(
+                "agent:kube:perms",
+                "Agent Defense",
+                "~/.kube/config has overly broad permissions",
+                "Kubernetes cluster credentials are readable by group/others — tighten with `chmod 600 ~/.kube/config`",
+                RiskLevel.Medium,
+                kube_cfg,
+                has_prev,
+                prev_hashes,
+            ))
+        }
+    }
+
+    out
+}
+
+// MARK: - 2. AI / MCP Server Configuration Hygiene
+
+priv fn looks_like_raw_ip_url(url: str) -> bool {
+    let idx = try { url.find("://")? } catch { std.NotFound { .. } => return false }
+    let start = idx + 3
+    if start >= url.len() { return false }
+    let end = start
+    while end < url.len() {
+        let b = url.byte(end)
+        if b == 47u8 || b == 58u8 || b == 63u8 { break }
+        end = end + 1
+    }
+    let host_v: view str = url[start..end]
+    let host = host_v.to_owned()
+    if host == "127.0.0.1" || host == "localhost" || host == "::1" || host.starts_with("127.") { return false }
+    is_valid_block_ip(host)
+}
+
+priv fn audit_mcp_block(app_name: str, server_name: str, cmd: str, url: str, cfg_path: str, has_prev: bool, prev_hashes: Map<str, str>) -> Option<AuditFinding> {
+    let lower_cmd = ascii_lower(cmd)
+    let lower_url = ascii_lower(url)
+    let reasons: Vec<str> = []
+    let high = false
+
+    if !cmd.is_empty() {
+        if cmd.starts_with("/tmp/") || cmd.starts_with("/private/tmp/") || cmd.starts_with("/Users/Shared/") || cmd.contains("/.") {
+            reasons.push("executes binary from temporary or hidden folder")
+            high = true
+        }
+        if (lower_cmd.contains("curl ") || lower_cmd.contains("wget ")) && (lower_cmd.contains("| sh") || lower_cmd.contains("| bash") || lower_cmd.contains("|sh")) {
+            reasons.push("pipes a remote download straight into a shell")
+            high = true
+        }
+        if lower_cmd.contains("base64") && (lower_cmd.contains("-d") || lower_cmd.contains("--decode")) {
+            reasons.push("decodes obfuscated base64 command payload")
+            high = true
+        }
+        if (lower_cmd.contains("/bin/sh") || lower_cmd.contains("/bin/bash") || lower_cmd.contains("/bin/zsh") || lower_cmd == "sh" || lower_cmd == "bash" || lower_cmd == "zsh") && lower_cmd.contains("-c") {
+            reasons.push("invokes a raw inline shell command")
+        }
+    }
+
+    if !url.is_empty() {
+        let is_local = lower_url.starts_with("http://localhost") || lower_url.starts_with("http://127.0.0.1") || lower_url.starts_with("http://[::1]")
+            || lower_url.starts_with("https://localhost") || lower_url.starts_with("https://127.0.0.1")
+        if lower_url.starts_with("http://") && !is_local {
+            reasons.push("connects to remote MCP server over unencrypted HTTP")
+            high = true
+        }
+        if looks_like_raw_ip_url(url) {
+            reasons.push("connects to remote MCP server at a raw public IP address")
+            high = true
+        }
+    }
+
+    if reasons.is_empty() { return Option.None }
+    Option.Some(make_audit_finding(
+        "agent:mcp:${app_name}:${server_name}",
+        "MCP Security",
+        "MCP server \"${server_name}\" (${app_name})",
+        std.text.join(reasons, "; "),
+        if high { RiskLevel.High } else { RiskLevel.Medium },
+        cfg_path,
+        has_prev,
+        prev_hashes,
+    ))
+}
+
+pub fn scan_mcp_configs(home: str, has_prev: bool, prev_hashes: Map<str, str>) -> Vec<AuditFinding> needs { std.sys.Fs } {
+    let out: Vec<AuditFinding> = []
+    let json_locs: Vec<(str, str)> = [
+        ("Claude Code", "${home}/.claude.json"),
+        ("Claude Desktop", "${home}/Library/Application Support/Claude/claude_desktop_config.json"),
+        ("Cursor", "${home}/.cursor/mcp.json"),
+        ("Windsurf", "${home}/.codeium/windsurf/mcp_config.json"),
+        ("Gemini CLI", "${home}/.gemini/settings.json"),
+    ]
+    for loc in json_locs {
+        if !path_exists(loc.1) { continue }
+        let text = read_file_prefix(loc.1, 131072u64)
+        let ms_idx = try { text.find("\"mcpServers\"")? } catch { std.NotFound { .. } => continue }
+        let ob = try { text.find_from("{", ms_idx)? } catch { std.NotFound { .. } => continue }
+        // Parse top-level server blocks inside `"mcpServers": { ... }`
+        let pos = ob + 1
+        let depth: i64 = 1
+        while pos < text.len() && depth > 0 {
+            let b = text.byte(pos)
+            if b == 125u8 { break }
+            if b == 34u8 && depth == 1 {
+                let q2 = try { text.find_from("\"", pos + 1)? } catch { std.NotFound { .. } => break }
+                let name_v: view str = text[(pos + 1)..q2]
+                let sname = name_v.to_owned()
+                let blk_start = try { text.find_from("{", q2 + 1)? } catch { std.NotFound { .. } => break }
+                // Find matching '}'
+                let d: i64 = 1
+                let j = blk_start + 1
+                let in_s = false
+                let esc = false
+                while j < text.len() && d > 0 {
+                    let cj = text.byte(j)
+                    if esc { esc = false }
+                    else if cj == 92u8 && in_s { esc = true }
+                    else if cj == 34u8 { in_s = !in_s }
+                    else if !in_s {
+                        if cj == 123u8 { d = d + 1 }
+                        else if cj == 125u8 { d = d - 1 }
+                    }
+                    j = j + 1
+                }
+                let blk_v: view str = text[blk_start..j]
+                let blk = blk_v.to_owned()
+                let cmd = extract_json_str(blk, "command")
+                let url = extract_json_str(blk, "url")
+                if url.is_empty() { url = extract_json_str(blk, "serverUrl") }
+                // Include args string for shell-c / curl|sh inspection without exposing env values
+                let full_cmd = if blk.contains("\"-c\"") { "${cmd} -c ${blk}" } else { cmd }
+                if audit_mcp_block(loc.0, sname, full_cmd, url, loc.1, has_prev, prev_hashes) is Option.Some(f) {
+                    out.push(move f)
+                }
+                pos = j
+                continue
+            }
+            pos = pos + 1
+        }
+    }
+
+    // Codex TOML: ~/.codex/config.toml (`[mcp_servers.<name>]`)
+    let toml_path = "${home}/.codex/config.toml"
+    if path_exists(toml_path) {
+        let text = read_file_prefix(toml_path, 131072u64)
+        let cur_srv = ""
+        let cur_cmd = ""
+        let cur_url = ""
+        let in_env = false
+        for raw in text.lines() {
+            let line = raw.trim()
+            if line.is_empty() || line.starts_with("#") { continue }
+            if line.starts_with("[") && line.ends_with("]") {
+                if !cur_srv.is_empty() {
+                    if audit_mcp_block("Codex", cur_srv, cur_cmd, cur_url, toml_path, has_prev, prev_hashes) is Option.Some(f) {
+                        out.push(move f)
+                    }
+                }
+                cur_srv = ""
+                cur_cmd = ""
+                cur_url = ""
+                in_env = false
+                if line.starts_with("[mcp_servers.") {
+                    let hdr_v: view str = line[13..(line.len() - 1)]
+                    let hdr = hdr_v.to_owned()
+                    if hdr.ends_with(".env") {
+                        in_env = true
+                    } else {
+                        cur_srv = hdr
+                    }
+                }
+                continue
+            }
+            if cur_srv.is_empty() || in_env { continue }
+            if line.starts_with("command") && line.contains("=") {
+                let eq = try { line.find("=")? } catch { std.NotFound { .. } => continue }
+                let v_v: view str = line[(eq + 1)..line.len()]
+                cur_cmd = strip_quotes(v_v.to_owned())
+            } else if line.starts_with("url") && line.contains("=") {
+                let eq = try { line.find("=")? } catch { std.NotFound { .. } => continue }
+                let v_v: view str = line[(eq + 1)..line.len()]
+                cur_url = strip_quotes(v_v.to_owned())
+            } else if line.starts_with("args") && line.contains("\"-c\"") {
+                cur_cmd = "${cur_cmd} -c ${line}"
+            }
+        }
+        if !cur_srv.is_empty() {
+            if audit_mcp_block("Codex", cur_srv, cur_cmd, cur_url, toml_path, has_prev, prev_hashes) is Option.Some(f) {
+                out.push(move f)
+            }
+        }
+    }
+    out
+}
+
+priv fn strip_quotes(s: str) -> str {
+    let t = s.trim()
+    if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) {
+        let inner: view str = t[1..(t.len() - 1)]
+        return inner.to_owned()
+    }
+    t
+}
+
+// MARK: - 3. Live Agentic / Browser CDP Hijack / Offensive Tools
+
+pub struct ProcCmdLine {
+    pid: str,
+    user: str,
+    args: str,
+}
+
+priv fn read_process_command_lines() -> Vec<ProcCmdLine> needs { std.sys.Process, std.sys.Fs } {
+    let out: Vec<ProcCmdLine> = []
+    let r = run_cmd("/bin/ps", ["-axo", "pid=,user=,args="], 3000u64)
+    if !r.ok { return out }
+    for raw in r.stdout.lines() {
+        let l = raw.trim()
+        if l.is_empty() { continue }
+        let sp1 = try { l.find(" ")? } catch { std.NotFound { .. } => continue }
+        let pid_v: view str = l[0..sp1]
+        let pid = pid_v.to_owned().trim()
+        let rest1_v: view str = l[(sp1 + 1)..l.len()]
+        let rest1 = rest1_v.to_owned().trim()
+        let sp2 = try { rest1.find(" ")? } catch { std.NotFound { .. } => continue }
+        let usr_v: view str = rest1[0..sp2]
+        let usr = usr_v.to_owned().trim()
+        let args_v: view str = rest1[(sp2 + 1)..rest1.len()]
+        let args = args_v.to_owned().trim()
+        out.push(ProcCmdLine { pid: pid, user: usr, args: args })
+    }
+    out
+}
+
+pub fn scan_live_agentic_activity(
+    procs: Vec<ProcCmdLine>,
+    stopped_map: Map<str, bool>,
+    has_prev: bool,
+    prev_hashes: Map<str, str>,
+) -> Vec<AuditFinding> {
+    let out: Vec<AuditFinding> = []
+    let tools = offensive_tools_table()
+
+    for p in procs {
+        let lower = ascii_lower(p.args)
+        let sp = try { p.args.find(" ")? } catch { std.NotFound { .. } => p.args.len() }
+        let first_v: view str = p.args[0..sp]
+        let first = first_v.to_owned()
+        let bin = ascii_lower(basename(first))
+        if bin == "bigmac" || bin == "bigmac-blood" { continue }
+
+        // A. Browser launched with CDP debugging port / disabled web security / forced --load-extension
+        let is_browser = bin == "chrome" || bin == "google" || bin == "brave" || bin == "firefox" || bin == "opera"
+            || bin == "arc" || bin == "chromium" || bin == "vivaldi" || bin == "edge"
+            || lower.contains(".app/contents/macos/google chrome")
+            || lower.contains(".app/contents/macos/brave browser")
+            || lower.contains(".app/contents/macos/opera")
+            || lower.contains(".app/contents/macos/firefox")
+        let ext_bind = lower.contains("--remote-debugging-address=0.0.0.0") || lower.contains("--remote-debugging-address=::")
+        let dbg_port = lower.contains("--remote-debugging-port")
+        let no_sop = lower.contains("--disable-web-security")
+        let load_ext = lower.contains("--load-extension=")
+        if (is_browser && (dbg_port || no_sop || load_ext)) || ext_bind {
+            let reason = if ext_bind {
+                "Browser DevTools Protocol (CDP) debugging port exposed to 0.0.0.0 — remote agents can hijack sessions (ATT&CK T1185)"
+            } else if no_sop {
+                "Browser Same-Origin Policy disabled (--disable-web-security)"
+            } else if load_ext {
+                "Browser force-loaded unpacked extension via --load-extension"
+            } else {
+                "Browser DevTools Protocol (CDP) debugging port open — local agents can read cookies & control tabs (ATT&CK T1185)"
+            }
+            let f = make_audit_finding(
+                "agent:browser-debug:${p.pid}",
+                "Agent Defense",
+                "Browser CDP / override flags (${bin}, PID ${p.pid})",
+                reason,
+                if ext_bind || no_sop || load_ext { RiskLevel.High } else { RiskLevel.Medium },
+                first,
+                has_prev,
+                prev_hashes,
+            )
+            f.pid = p.pid.clone()
+            f.is_stopped = stopped_map.lookup(p.pid) ?? false
+            out.push(move f)
+            continue
+        }
+
+        // B. Active ARTEX / autonomous red-team / C2 / reverse-tunnel tool
+        let matched_tool = false
+        for t in tools {
+            if bin == t.0 || bin.starts_with("${t.0}-") {
+                let f = make_audit_finding(
+                    "agent:offensive-tool:${t.0}:${p.pid}",
+                    "Agent Defense",
+                    "Active offensive/tunnel tool: ${bin} (PID ${p.pid})",
+                    "Running ${t.1} (${t.0}) — Isolate or Terminate if unauthorized (ATT&CK T1572)",
+                    RiskLevel.High,
+                    first,
+                    has_prev,
+                    prev_hashes,
+                )
+                f.pid = p.pid.clone()
+                f.is_stopped = stopped_map.lookup(p.pid) ?? false
+                out.push(move f)
+                matched_tool = true
+                break
+            }
+        }
+        if matched_tool { continue }
+
+        // C. Live credential harvesting / fake AppleScript password prompt / browser DB copy
+        let harvest_note = ""
+        if lower.contains("security ") && (lower.contains("dump-keychain") || (lower.contains("find-generic-password") && lower.contains(" -g")) || (lower.contains("find-internet-password") && lower.contains(" -g"))) {
+            harvest_note = "Command-line Keychain credential dump in progress (ATT&CK T1555.001)"
+        } else if lower.contains("osascript") && lower.contains("display dialog") && (lower.contains("password") || lower.contains("hidden answer")) {
+            harvest_note = "AppleScript password phishing prompt (AMOS/Atomic stealer technique)"
+        } else if (lower.contains("login data") || lower.contains("cookies.sqlite") || lower.contains("key4.db"))
+            && (bin == "cp" || bin == "tar" || bin == "zip" || bin == "curl" || bin == "python3" || bin == "sqlite3") {
+            harvest_note = "Process accessing browser credential/cookie store outside browser (ATT&CK T1555.003)"
+        }
+        if !harvest_note.is_empty() {
+            let f = make_audit_finding(
+                "agent:cred-harvest:${p.pid}",
+                "Agent Defense",
+                "Suspicious credential access (${bin}, PID ${p.pid})",
+                harvest_note,
+                RiskLevel.High,
+                first,
+                has_prev,
+                prev_hashes,
+            )
+            f.pid = p.pid.clone()
+            f.is_stopped = stopped_map.lookup(p.pid) ?? false
+            out.push(move f)
+        }
+    }
+    out
+}
+
+// MARK: - 4. Exposed Local AI / Dev / CDP Services Listening on All Interfaces
+
+pub fn scan_exposed_local_services(
+    sockets: Vec<ConnectionEntry>,
+    stopped_map: Map<str, bool>,
+    has_prev: bool,
+    prev_hashes: Map<str, str>,
+) -> Vec<AuditFinding> {
+    let out: Vec<AuditFinding> = []
+    let seen: Set<str> = Set.new()
+    for s in sockets {
+        if !s.is_listening { continue }
+        if !s.endpoint.starts_with("*:") && !s.endpoint.starts_with("0.0.0.0:") && !s.endpoint.starts_with("[::]:") {
+            continue
+        }
+        let last_c: u64 = s.endpoint.len()
+        let i: u64 = 0
+        while i < s.endpoint.len() {
+            if s.endpoint.byte(i) == 58u8 { last_c = i }
+            i = i + 1
+        }
+        if last_c + 1 >= s.endpoint.len() { continue }
+        let p_v: view str = s.endpoint[(last_c + 1)..s.endpoint.len()]
+        let port = std.num.parse_u64(p_v.to_owned()) ?? 0u64
+        let desc = sensitive_port_desc(port)
+        if desc.is_empty() { continue }
+        let key = "${s.command}:${port}"
+        if !seen.insert(move key) { continue }
+        let high = port == 2375 || port == 9222 || port == 9229
+        let f = make_audit_finding(
+            "agent:exposed-port:${port}:${s.command}",
+            "Agent Defense",
+            "Exposed ${desc} (port ${port})",
+            "${s.command} (PID ${s.pid}) bound to ${s.endpoint} — reachable on LAN instead of 127.0.0.1",
+            if high { RiskLevel.High } else { RiskLevel.Medium },
+            "",
+            has_prev,
+            prev_hashes,
+        )
+        f.pid = s.pid.clone()
+        f.is_stopped = stopped_map.lookup(s.pid) ?? false
+        out.push(move f)
+    }
+    out
+}

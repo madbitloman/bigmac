@@ -423,42 +423,9 @@ pub fn run_security_audit(home: str, db_path: str) -> Vec<AuditFinding> needs { 
         }
     }
 
-    // 4. Agent & credential hygiene (SSH key permissions, plaintext AWS keys)
-    let ssh_dir = "${home}/.ssh"
-    if is_real_dir(ssh_dir) {
-        let keys = try { std.sys.Fs.list(ssh_dir)? } catch { std.sys.IoError { .. } => [] }
-        for k in keys {
-            if k.name.ends_with(".pub") || k.name == "known_hosts" || k.name == "config" || k.name == "authorized_keys" { continue }
-            let kp = std.path.join(ssh_dir, k.name)
-            let st = try { std.sys.Fs.stat(kp)? } catch { std.sys.IoError { .. } => continue }
-            if !(st.kind is std.sys.FileKind.File) { continue }
-            let perms = st.mode & 511u16
-            if (perms & 63u16) != 0u16 {
-                findings.push(make_finding(
-                    "cred:ssh:${k.name}",
-                    "Credentials",
-                    "SSH key ${k.name} is world/group readable",
-                    "Tighten permissions with `chmod 600 ~/.ssh/${k.name}` (ATT&CK T1552.001)",
-                    RiskLevel.High,
-                    kp,
-                    has_prev,
-                    prev_hashes,
-                ))
-            }
-        }
-    }
-    let aws_creds = "${home}/.aws/credentials"
-    if path_exists(aws_creds) {
-        findings.push(make_finding(
-            "cred:aws",
-            "Credentials",
-            "Static AWS credentials file on disk",
-            "Prefer short-lived AWS SSO / Identity Center tokens over static ~/.aws/credentials (ATT&CK T1552.001)",
-            RiskLevel.Medium,
-            aws_creds,
-            has_prev,
-            prev_hashes,
-        ))
+    // 4. Full ARTEX-class Agent Defense audit (access debt, MCP configs, CDP hijack, offensive tools, exposed AI/dev ports)
+    for af in scan_agent_defense(home, has_prev, prev_hashes, stopped_map) {
+        findings.push(af.clone())
     }
 
     // 5. Flagged browser extensions rolled into Security Audit
@@ -488,6 +455,19 @@ pub fn run_security_audit(home: str, db_path: str) -> Vec<AuditFinding> needs { 
         if ra > rb { std.Ordering.Less } else if ra < rb { std.Ordering.Greater } else { std.Ordering.Equal }
     })
     findings
+}
+
+pub fn make_audit_finding(
+    id: str,
+    kind: str,
+    title: str,
+    detail: str,
+    severity: RiskLevel,
+    path: str,
+    has_prev: bool,
+    prev_hashes: Map<str, str>,
+) -> AuditFinding {
+    make_finding(id, kind, title, detail, severity, path, has_prev, prev_hashes)
 }
 
 priv fn make_finding(

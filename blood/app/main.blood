@@ -885,8 +885,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
             s.clean_scanned = true
             s.confirming_clean = false
             if dev_only { s.clean_filter = CleanFilter.Dev }
-            s.banner = "Scanned ${s.clean_items.len()} items (${core.format_bytes(total_clean_bytes(s))} reclaimable)"
-            s.banner_is_error = false
+            if !s.banner_is_error { s.banner = "" }
         }
         JobResult.DuplicatesDone { groups } => {
             s.dup_scanning = false
@@ -894,8 +893,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
             s.dup_selected = Set.new()
             s.dup_scanned = true
             s.confirming_dup = false
-            s.banner = "Found ${s.dup_groups.len()} duplicate group(s) (${core.format_bytes(total_dup_wasted(s))} reclaimable)"
-            s.banner_is_error = false
+            if !s.banner_is_error { s.banner = "" }
         }
         JobResult.AppsDone { apps, now_s } => {
             s.apps_scanning = false
@@ -903,15 +901,13 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
             s.apps = move apps
             s.apps_scanned = true
             s.pending_uninstall_idx = Option.None
-            s.banner = "Found ${s.apps.len()} installed applications"
-            s.banner_is_error = false
+            if !s.banner_is_error { s.banner = "" }
         }
         JobResult.ExtensionsDone { extensions } => {
             s.ext_scanning = false
             s.extensions = move extensions
             s.ext_scanned = true
-            s.banner = "Analyzed ${s.extensions.len()} browser extension(s) · ${count_ext_high(s)} high · ${count_ext_changed(s)} changed"
-            s.banner_is_error = false
+            if !s.banner_is_error { s.banner = "" }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
         JobResult.AuditDone { findings, runs } => {
@@ -919,8 +915,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
             s.audit_findings = move findings
             s.audit_runs = move runs
             s.audit_scanned = true
-            s.banner = "Audit complete: ${s.audit_findings.len()} observations recorded"
-            s.banner_is_error = false
+            if !s.banner_is_error { s.banner = "" }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
         JobResult.ExecCleanDone { outcome } => {
@@ -1124,8 +1119,6 @@ priv fn on_msg(
                 s.apps_scanning = true
                 dispatch_heavy(mut s, heavy_tx, Job.ScanApps { home: s.home.clone(), sort_mode: s.apps_sort })
             }
-            s.banner = "Scanning in background…"
-            s.banner_is_error = false
         }
         Msg.DismissFDA => { s.dismissed_fda = true }
         Msg.OpenFDASettings => { core.open_full_disk_access_settings() }
@@ -1706,17 +1699,20 @@ priv fn draw_app(s: AppState, mut v: ui.View<Msg>) {
             }
         }
       }
-      // Top-of-screen floating removal overlay (auto-dismisses after playing; no Replay button)
+      // Centered floating removal overlay in the middle of the app window (auto-dismisses; click outside or Dismiss to close)
       if !s.purge_summary.is_empty() {
+          let scrim_st = v.style(ui.Style { bg: Option.Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.50)) })
           v.col(
               "purge_overlay_wrap",
               ui.Box {
                   w: ui.Sizing.Fill,
-                  h: ui.Sizing.Hug,
+                  h: ui.Sizing.Fill,
                   align: ui.Align.Center,
-                  pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 0.0 },
+                  justify: ui.Justify.Center,
+                  style: scrim_st,
               },
           ) { mut v =>
+              v.on_click(Msg.DismissPurgeSweep)
               draw_purge_sweep_overlay(s, mut v)
           }
       }

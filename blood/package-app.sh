@@ -3,12 +3,15 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BLOOD_DIR="$ROOT/blood"
-APP_DIR="$ROOT/build/BigMacBlood.app"
+VERSION="${VERSION:-0.4.0}"
+BUILD="${BUILD:-9}"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+APP_DIR="${APP_DIR:-$ROOT/build/BigMac.app}"
 ASSETS_OUT="$APP_DIR/Contents/Resources/assets"
 
 cd "$BLOOD_DIR"
 blood check
-blood build app.main -o ./bigmac-blood
+blood build --release app.main -o ./bigmac-blood
 
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$ASSETS_OUT" "$BLOOD_DIR/assets"
@@ -19,7 +22,7 @@ chmod +x "$APP_DIR/Contents/MacOS/BigMac"
 # Use the exact original BigMac app icon (.icns)
 cp "$ROOT/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 
-# Bake original BigMac logo, 24-frame ceramic burger relief, 24-frame Bloodshot purge sweep, and empty-state artwork
+# Bake original BigMac logo, 24-frame ceramic burger relief, 3x 24-frame halftone CRT removal overlays, and empty-state artwork
 ffmpeg -y -i "$ROOT/Resources/AppIcon.png" -vf "scale=128:128" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/app_icon.rgba" -loglevel error
 
 # 24-frame CeramicBurgerRelief (128x128 RGBA pack)
@@ -46,7 +49,7 @@ cp "$BLOOD_DIR/assets/empty_duplicates.rgba" "$ASSETS_OUT/"
 cp "$BLOOD_DIR/assets/empty_network.rgba" "$ASSETS_OUT/"
 cp "$BLOOD_DIR/assets/empty_security.rgba" "$ASSETS_OUT/"
 
-cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
+cat > "$APP_DIR/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -58,7 +61,7 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>com.bigmac.blood</string>
+  <string>com.bigmac.app</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
@@ -68,19 +71,48 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.4.0</string>
+  <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>40</string>
+  <string>${BUILD}</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.utilities</string>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
 </dict>
 </plist>
 EOF
 
-codesign --force --deep --sign - "$APP_DIR"
-codesign --verify --deep --strict "$APP_DIR"
-echo "Packaged and signed with original icon + animations: $APP_DIR"
+# Strip extended attributes / provenance before Developer ID signing
+xattr -cr "$APP_DIR"
+
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  codesign --force --deep --sign - "$APP_DIR"
+else
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_DIR"
+fi
+codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+
+# Optional notarization + stapling when Developer ID signed and credentials are present
+NOTARY_AUTH=()
+if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+  NOTARY_AUTH=(--keychain-profile "$NOTARY_PROFILE")
+elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+  NOTARY_AUTH=(--apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID")
+fi
+
+if [[ ${#NOTARY_AUTH[@]} -gt 0 && "$SIGN_IDENTITY" != "-" ]]; then
+  NOTARY_ZIP="$ROOT/build/BigMac-notarize.zip"
+  rm -f "$NOTARY_ZIP"
+  ditto -c -k --norsrc --keepParent "$APP_DIR" "$NOTARY_ZIP"
+  echo "==> Submitting $APP_DIR for Apple notarization..."
+  xcrun notarytool submit "$NOTARY_ZIP" "${NOTARY_AUTH[@]}" --wait
+  xcrun stapler staple "$APP_DIR"
+  xcrun stapler validate "$APP_DIR"
+  rm -f "$NOTARY_ZIP"
+fi
+
+echo "Packaged and signed ($VERSION / build $BUILD): $APP_DIR"

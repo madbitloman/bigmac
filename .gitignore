@@ -21,6 +21,9 @@ dist/
 blood/.blood/
 blood/bigmac-blood
 blood/assets/*.rgba
+blood/AGENTS.md
+blood/app/AGENTS.md
+blood/core/AGENTS.md
 promo/assets/exr/
 promo/assets/plates/
 promo/assets/*.wav

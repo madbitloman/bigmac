@@ -805,7 +805,7 @@ pub fn remove_browser_extension(
     if !as_root.is_empty() {
         used_admin = true
         let stamp = now_seconds()
-        let stage = "/private/var/tmp/BigMac-ext-removal-${stamp}"
+        let stage = "/private/var/tmp/Lockbay-ext-removal-${stamp}"
         let cmds: Vec<str> = ["D=${shell_quote(stage)}; /bin/mkdir -m 700 -- \"$$D\" || exit 1"]
         let idx: u64 = 1
         for rt in as_root {

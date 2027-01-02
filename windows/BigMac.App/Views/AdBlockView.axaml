@@ -25,7 +25,7 @@
             </StackPanel>
           </Grid>
 
-          <TextBlock Text="BigMac writes only its own fenced `# BEGIN BigMac AdBlock` .. `# END BigMac AdBlock` section to C:\Windows\System32\drivers\etc\hosts after SHA-256 verification behind a UAC prompt. Disabling restores your exact file."
+          <TextBlock Text="Lockbay writes only its own fenced section to C:\Windows\System32\drivers\etc\hosts after SHA-256 verification behind a UAC prompt. Disabling restores your exact file."
                      FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
         </StackPanel>
       </Border>

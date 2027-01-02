@@ -595,7 +595,7 @@ priv fn sort_apps_in_place(mut apps: Vec<core.AppEntry>, mode: u8) {
 }
 
 priv fn copy_to_clipboard(text: str) needs { std.sys.Fs, std.sys.Process } {
-    let tmp_path = "/tmp/bigmac-blood-clip.md"
+    let tmp_path = "/tmp/lockbay-clip.md"
     let _ = try { std.sys.Fs.write(tmp_path, std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => {} }
     let _ = core.run_cmd("/bin/sh", ["-c", "/usr/bin/pbcopy < ${core.shell_quote(tmp_path)}"], 4000u64)
 }
@@ -1447,7 +1447,7 @@ priv fn on_msg(
             }
         }
         Msg.CopyExtReport => {
-            let lines: Vec<str> = ["# BigMac Browser Extension Analysis", ""]
+            let lines: Vec<str> = ["# Lockbay Browser Extension Analysis", ""]
             for ex in s.extensions {
                 lines.push("- [${core.risk_label(ex.risk)}] ${ex.name} v${ex.version} (${ex.browser}) — ${ex.issues.len()} issue(s)")
             }
@@ -1863,7 +1863,7 @@ priv fn run_cli(subcmd: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proc
         let r = core.scan_all_clean(home, dev_only)
         let total: u64 = 0
         for it in r.items { if it.blocked.is_empty() { total = total + it.size_bytes } }
-        write_line("BigMac (${subcmd}): ${r.items.len()} items · ${core.format_bytes(total)} reclaimable")
+        write_line("Lockbay (${subcmd}): ${r.items.len()} items · ${core.format_bytes(total)} reclaimable")
         let i: u64 = 0
         while i < r.items.len() && i < 40 {
             let it = r.items[i]
@@ -1883,7 +1883,7 @@ priv fn run_cli(subcmd: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proc
             if core.app_is_unused(a, now_s, 90) { unused_n = unused_n + 1 }
             sup_total = sup_total + a.leftover_bytes
         }
-        write_line("BigMac (apps): ${apps.len()} installed · ${unused_n} unused (90d+) · support ${core.format_bytes(sup_total)}")
+        write_line("Lockbay (apps): ${apps.len()} installed · ${unused_n} unused (90d+) · support ${core.format_bytes(sup_total)}")
         let i: u64 = 0
         while i < apps.len() && i < 40 {
             let a = apps[i]
@@ -1905,7 +1905,7 @@ priv fn run_cli(subcmd: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     }
     if subcmd == "extensions" {
         let exts = core.scan_browser_extensions(home, db, true)
-        write_line("BigMac (extensions): ${exts.len()} analyzed")
+        write_line("Lockbay (extensions): ${exts.len()} analyzed")
         for ex in exts {
             write_line("  [${core.risk_label(ex.risk)}] ${ex.name} v${ex.version} (${ex.browser}) — ${ex.issues.len()} issue(s)")
         }
@@ -1913,7 +1913,7 @@ priv fn run_cli(subcmd: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     }
     if subcmd == "audit" {
         let findings = core.run_security_audit(home, db)
-        write_line("BigMac (audit): ${findings.len()} observations")
+        write_line("Lockbay (audit): ${findings.len()} observations")
         for f in findings {
             write_line("  [${core.risk_label(f.severity)}] [${f.kind}] ${f.title} — ${f.detail}")
         }
@@ -1922,14 +1922,14 @@ priv fn run_cli(subcmd: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     if subcmd == "network" {
         let p = core.read_firewall_posture(db)
         let socks = core.scan_network_sockets()
-        write_line("BigMac (network): ${socks.len()} sockets · pf blocks=${p.blocked_ips.len()} · drifts=${p.drifts.len()}")
+        write_line("Lockbay (network): ${socks.len()} sockets · pf blocks=${p.blocked_ips.len()} · drifts=${p.drifts.len()}")
         return 0u8
     }
     if subcmd == "diagnostics" {
         write_line(core.export_diagnostics_markdown(db, home, user))
         return 0u8
     }
-    write_line("Usage: bigmac [--cli dev|clean|apps|extensions|audit|network|diagnostics]")
+    write_line("Usage: lockbay [--cli dev|clean|apps|extensions|audit|network|diagnostics]")
     1u8
 }
 
@@ -1950,7 +1950,7 @@ priv fn upload_sprite_pack(mut win: ui.Window, bytes: Vec<u8>, w: u64, h: u64, f
 
 priv fn load_raw_asset(rel_name: str, expected_bytes: u64) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Env } {
     let candidates: Vec<str> = []
-    if std.sys.Env.var("BIGMAC_ASSETS_DIR") is Option.Some(dir) {
+    if std.sys.Env.var("LOCKBAY_ASSETS_DIR") is Option.Some(dir) {
         if !dir.is_empty() { candidates.push("${dir}/${rel_name}") }
     }
     if std.sys.Env.arg0_bytes() is Option.Some(exe_b) {
@@ -2114,7 +2114,7 @@ priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std
                 while !r.should_exit() {
                     clean = false
                     r.sh.clear()
-                    r.sh.window(ui.app.MAIN, "BigMac", 1180.0, 780.0)
+                    r.sh.window(ui.app.MAIN, "Lockbay", 1180.0, 780.0)
                     if (s.pane is Pane.Overview) || ((s.pane is Pane.Network) && s.net_live) {
                         r.sh.every("telemetry_tick", std.time.Duration { ns: 2000000000i64 }, Msg.Tick)
                     }
@@ -2133,7 +2133,7 @@ priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std
                         }
                         opened = true
                         let logo_bytes = load_raw_asset("app_icon.rgba", 128u64 * 128u64 * 4u64)
-                        let relief_pack = load_raw_asset("burger_relief_24.rgba", 128u64 * 128u64 * 4u64 * 24u64)
+                        let relief_pack = load_raw_asset("lockbay_relief_24.rgba", 128u64 * 128u64 * 4u64 * 24u64)
                         let purge_bytes = 480u64 * 222u64 * 4u64 * 24u64
                         let purge_pack = load_raw_asset("purge_sweep_24.rgba", purge_bytes)
                         let airlock_pack = load_raw_asset("purge_airlock_24.rgba", purge_bytes)

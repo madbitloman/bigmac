@@ -51,7 +51,7 @@ pub fn draw_overview(s: AppState, mut v: ui.View<Msg>) {
         let body = v.style(style_text(12.5, C_TEXT))
         v.row("ov_fda", ui.Box { w: ui.Sizing.Fill, gap: 10.0, align: ui.Align.Center, style: call }) { mut v =>
             v.icon("ov_fda_ic", "lock.shield", ui.Size { w: 15.0, h: 15.0 }, ui.IconSpec { kind: ui.IconKind.Symbol, tint: ui.IconTint.Color { color: C_ORANGE } })
-            v.text("ov_fda_tx", "Grant Full Disk Access so BigMac can inspect protected folders.", body)
+            v.text("ov_fda_tx", "Grant Full Disk Access so Lockbay can inspect protected folders.", body)
             v.spacer("ov_fda_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
             v.button_styled("ov_fda_go", "Open Settings", ghost, Msg.OpenFDASettings)
             draw_icon_btn(mut v, "ov_fda_x", "xmark", C_SECONDARY, Msg.DismissFDA)

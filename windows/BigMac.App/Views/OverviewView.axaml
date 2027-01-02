@@ -113,7 +113,7 @@
           <Border Grid.Column="0" Width="6" CornerRadius="3" Background="{DynamicResource GreenBrush}" Margin="0,2,14,2" />
           <StackPanel Grid.Column="1" Spacing="3">
             <TextBlock Text="No background daemon, no telemetry, reversible Recycle Bin deletions" FontWeight="SemiBold" FontSize="13" />
-            <TextBlock Text="BigMac for Windows runs only when open. Files move safely to the Windows Recycle Bin (system folders and symlinks are refused), and system-wide hosts or Windows Firewall writes happen only behind an explicit UAC prompt."
+            <TextBlock Text="Lockbay for Windows runs only when open. Files move safely to the Windows Recycle Bin (system folders and symlinks are refused), and system-wide hosts or Windows Firewall writes happen only behind an explicit UAC prompt."
                        Classes="muted" TextWrapping="Wrap" />
           </StackPanel>
         </Grid>

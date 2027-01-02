@@ -60,9 +60,9 @@ pub fn draw_adblock(s: AppState, mut v: ui.View<Msg>) {
             draw_pill_dot(mut v, "ady_st", if s.posture.hosts_installed { "Active" } else { "Off" }, if s.posture.hosts_installed { C_GREEN } else { C_SECONDARY })
         }
         if s.posture.hosts_installed {
-            v.text("ady_b", "${s.posture.hosts_entries} ad and tracker domains currently routed to 0.0.0.0 in BigMac's /etc/hosts section.", body)
+            v.text("ady_b", "${s.posture.hosts_entries} ad and tracker domains currently routed to 0.0.0.0 in Lockbay's /etc/hosts section.", body)
         } else {
-            v.text("ady_b", "No BigMac blocklist section is installed in /etc/hosts. BigMac automatically checks for drift whenever system-wide blocking is configured.", sub)
+            v.text("ady_b", "No Lockbay blocklist section is installed in /etc/hosts. Lockbay automatically checks for drift whenever system-wide blocking is configured.", sub)
         }
     }
 }
@@ -786,7 +786,7 @@ pub fn draw_settings(s: AppState, mut v: ui.View<Msg>) {
             draw_pill_dot(mut v, "dgp_p", if s.has_fda { "Granted" } else { "Not granted" }, if s.has_fda { C_GREEN } else { C_ORANGE })
             v.button_styled("dgp_go", "Open System Settings", ghost, Msg.OpenFDASettings)
         }
-        v.text("dgp_d", "Unlocks protected caches, Mail data and restricted folders for a more complete scan. BigMac runs locally in Blood with zero telemetry.", sub)
+        v.text("dgp_d", "Unlocks protected caches, Mail data and restricted folders for a more complete scan. Lockbay runs locally in Blood with zero telemetry.", sub)
     }
 
     // Local History Metrics Card

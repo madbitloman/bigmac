@@ -131,7 +131,7 @@ pub fn handle_honeypot_http_request(raw_req: str, round: u64, now_s: i64, next_i
         est_tokens = 2400u64 + round * 350u64
     }
 
-    let http_resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-BigMac-Honeypot: impossible-tetris-v1\r\nContent-Length: ${json_body.len()}\r\nConnection: close\r\n\r\n${json_body}"
+    let http_resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Lockbay-Honeypot: impossible-tetris-v1\r\nContent-Length: ${json_body.len()}\r\nConnection: close\r\n\r\n${json_body}"
     let probe = HoneypotProbe {
         id: next_id,
         timestamp_s: now_s,

@@ -48,7 +48,7 @@ test "bsqlite store records errors, drift, audit runs, and redacted diagnostics"
         assert recent_audit_runs(db, 5).len() == 1
 
         let report = export_diagnostics_markdown(db, "/Users/alice", "alice")
-        assert report.contains("BigMac (Blood) Diagnostic Report")
+        assert report.contains("Lockbay Diagnostic Report")
         assert report.contains("TeamViewer")
         assert !report.contains("my_secret_tok99")
     }
@@ -331,7 +331,7 @@ test "browser extension URLs, remote IP extraction, and process isolation/termin
         // Refuses protected / self / invalid PIDs
         let (ok1, _) = isolate_pid("1", "launchd", "", false, db, tmp.path(), "tester")
         assert !ok1
-        let (ok2, _) = terminate_pid("999999", "BigMac", false, db, tmp.path(), "tester")
+        let (ok2, _) = terminate_pid("999999", "Lockbay", false, db, tmp.path(), "tester")
         assert !ok2
 
         // Live subprocess test: isolate (SIGSTOP) -> resume (SIGCONT) -> terminate (SIGTERM)

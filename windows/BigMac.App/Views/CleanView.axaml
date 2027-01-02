@@ -55,7 +55,7 @@
             <Image Source="avares://BigMac/Assets/empty_clean_dark.jpg" Stretch="UniformToFill" />
           </Border>
           <TextBlock Text="Ready to inspect caches and developer junk" Classes="card-title" HorizontalAlignment="Center" />
-          <TextBlock Text="BigMac scans %TEMP%, browser caches, npm/pnpm/yarn/NuGet/Cargo/Gradle/uv/pip/HuggingFace caches, Docker containers/volumes/VM disks, Git worktrees, crash dumps, old downloads, and large files only when you click Scan."
+          <TextBlock Text="Lockbay scans %TEMP%, browser caches, npm/pnpm/yarn/NuGet/Cargo/Gradle/uv/pip/HuggingFace caches, Docker containers/volumes/VM disks, Git worktrees, crash dumps, old downloads, and large files only when you click Scan."
                      Classes="muted" TextAlignment="Center" TextWrapping="Wrap" />
           <Button Content="Run Smart Clean Scan" Classes="primary" HorizontalAlignment="Center" Click="OnScanClick" />
         </StackPanel>

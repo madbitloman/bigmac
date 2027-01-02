@@ -599,7 +599,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         if (DemoMode || !OperatingSystem.IsWindows())
         {
-            StatusMessage = "Cleared all BigMac traffic rules.";
+            StatusMessage = "Cleared all Lockbay traffic rules.";
             return;
         }
 

@@ -6,7 +6,7 @@ BLOOD_DIR="$ROOT/blood"
 VERSION="${VERSION:-0.4.0}"
 BUILD="${BUILD:-9}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
-APP_DIR="${APP_DIR:-$ROOT/build/BigMac.app}"
+APP_DIR="${APP_DIR:-$ROOT/build/Lockbay.app}"
 ASSETS_OUT="$APP_DIR/Contents/Resources/assets"
 
 cd "$BLOOD_DIR"
@@ -16,17 +16,17 @@ blood build --release app.main -o ./bigmac-blood
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$ASSETS_OUT" "$BLOOD_DIR/assets"
 
-cp "$BLOOD_DIR/bigmac-blood" "$APP_DIR/Contents/MacOS/BigMac"
-chmod +x "$APP_DIR/Contents/MacOS/BigMac"
+cp "$BLOOD_DIR/bigmac-blood" "$APP_DIR/Contents/MacOS/Lockbay"
+chmod +x "$APP_DIR/Contents/MacOS/Lockbay"
 
-# Use the exact original BigMac app icon (.icns)
+# Use the new Lockbay industrial airlock app icon (.icns)
 cp "$ROOT/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 
-# Bake original BigMac logo, 24-frame ceramic burger relief, 3x 24-frame halftone CRT removal overlays, and empty-state artwork
+# Bake Lockbay icon, 24-frame airlock relief, 3x 24-frame halftone CRT removal overlays, and empty-state artwork
 ffmpeg -y -i "$ROOT/Resources/AppIcon.png" -vf "scale=128:128" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/app_icon.rgba" -loglevel error
 
-# 24-frame CeramicBurgerRelief (128x128 RGBA pack)
-ffmpeg -y -framerate 24 -i "$ROOT/Resources/Assets/burger_relief/frame_%02d.png" -vf "scale=128:128" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/burger_relief_24.rgba" -loglevel error
+# 24-frame Lockbay Airlock Relief (128x128 RGBA pack)
+ffmpeg -y -framerate 24 -i "$ROOT/Resources/Assets/lockbay_relief/frame_%02d.png" -vf "scale=128:128" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/lockbay_relief_24.rgba" -loglevel error
 
 # 3 distinct 24-frame halftone CRT removal overlays (480x222 exact aspect ratio, zero cropping)
 ffmpeg -y -framerate 24 -i "$ROOT/Resources/Assets/purge_sweep/frame_%02d.png" -vf "scale=480:222" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/purge_sweep_24.rgba" -loglevel error
@@ -40,7 +40,7 @@ ffmpeg -y -i "$ROOT/Resources/Assets/empty_network_dark.jpg" -vf "scale=240:124:
 ffmpeg -y -i "$ROOT/Resources/Assets/empty_security.png" -vf "scale=220:124:force_original_aspect_ratio=decrease,pad=220:124:(ow-iw)/2:(oh-ih)/2:color=0x00000000" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/empty_security.rgba" -loglevel error
 
 cp "$BLOOD_DIR/assets/app_icon.rgba" "$ASSETS_OUT/"
-cp "$BLOOD_DIR/assets/burger_relief_24.rgba" "$ASSETS_OUT/"
+cp "$BLOOD_DIR/assets/lockbay_relief_24.rgba" "$ASSETS_OUT/"
 cp "$BLOOD_DIR/assets/purge_sweep_24.rgba" "$ASSETS_OUT/"
 cp "$BLOOD_DIR/assets/purge_airlock_24.rgba" "$ASSETS_OUT/"
 cp "$BLOOD_DIR/assets/purge_shred_24.rgba" "$ASSETS_OUT/"
@@ -57,17 +57,17 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleExecutable</key>
-  <string>BigMac</string>
+  <string>Lockbay</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>com.bigmac.app</string>
+  <string>com.lockbay.app</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>BigMac</string>
+  <string>Lockbay</string>
   <key>CFBundleDisplayName</key>
-  <string>BigMac</string>
+  <string>Lockbay</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -105,7 +105,7 @@ elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_I
 fi
 
 if [[ ${#NOTARY_AUTH[@]} -gt 0 && "$SIGN_IDENTITY" != "-" ]]; then
-  NOTARY_ZIP="$ROOT/build/BigMac-notarize.zip"
+  NOTARY_ZIP="$ROOT/build/Lockbay-notarize.zip"
   rm -f "$NOTARY_ZIP"
   ditto -c -k --norsrc --keepParent "$APP_DIR" "$NOTARY_ZIP"
   echo "==> Submitting $APP_DIR for Apple notarization..."

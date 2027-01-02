@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="BigMac.App.Views.SettingsWindow"
-        Title="BigMac Settings"
+        Title="Lockbay Settings"
         Width="520"
         Height="500"
         CanResize="False"
@@ -28,7 +28,7 @@
       <Border Classes="card">
         <StackPanel Spacing="10">
           <TextBlock Text="Optional AI Security Triage" Classes="card-title" />
-          <TextBlock Text="Strictly off by default. When triggered from Security, BigMac scrubs user paths and secret keys before sending flagged items. Known MITRE ATT&amp;CK matches are never downgraded."
+          <TextBlock Text="Strictly off by default. When triggered from Security, Lockbay scrubs user paths and secret keys before sending flagged items. Known MITRE ATT&amp;CK matches are never downgraded."
                      Classes="muted" TextWrapping="Wrap" />
           <CheckBox x:Name="AiEnabledCheck" Content="Enable Ask AI button in Security Audit" />
           <Grid ColumnDefinitions="*,220">

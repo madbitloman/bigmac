@@ -47,7 +47,7 @@ public partial class NetworkView : UserControl
         RulesList.Children.Clear();
         if (_vm.TrafficRules.Count == 0)
         {
-            RulesList.Children.Add(new TextBlock { Text = "No active BigMac firewall or hosts traffic rules.", Classes = { "muted" }, FontSize = 11.5 });
+            RulesList.Children.Add(new TextBlock { Text = "No active Lockbay firewall or hosts traffic rules.", Classes = { "muted" }, FontSize = 11.5 });
         }
         else
         {

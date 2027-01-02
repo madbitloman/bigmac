@@ -260,11 +260,13 @@ pub fn read_firewall_posture(db_path: str) -> FirewallPosture needs { std.sys.Pr
 
     let pf_scrub = false
     let blocked: Vec<str> = []
-    let anchor_text = try { std.sys.Fs.read_text("/private/etc/pf.anchors/com.bigmac")? } catch { _ => "" }
+    let anchor_text = try { std.sys.Fs.read_text("/private/etc/pf.anchors/com.lockbay")? } catch {
+        _ => try { std.sys.Fs.read_text("/private/etc/pf.anchors/com.bigmac")? } catch { _ => "" }
+    }
     for raw in anchor_text.lines() {
         let l = raw.trim()
         if l == "scrub in all" { pf_scrub = true }
-        if l.starts_with("table <bigmac_blocked>") {
+        if l.starts_with("table <lockbay_blocked>") || l.starts_with("table <bigmac_blocked>") {
             let b1 = try { l.find("{")? } catch { std.NotFound { .. } => continue }
             let b2 = try { l.find_from("}", b1 + 1)? } catch { std.NotFound { .. } => continue }
             let inner: view str = l[(b1 + 1)..b2]
@@ -276,14 +278,15 @@ pub fn read_firewall_posture(db_path: str) -> FirewallPosture needs { std.sys.Pr
     }
 
     let hosts_text = try { std.sys.Fs.read_text("/private/etc/hosts")? } catch { _ => "" }
-    let hosts_installed = hosts_text.contains("# BEGIN BigMac") && hosts_text.contains("# END BigMac")
+    let hosts_installed = (hosts_text.contains("# BEGIN Lockbay") && hosts_text.contains("# END Lockbay"))
+        || (hosts_text.contains("# BEGIN BigMac") && hosts_text.contains("# END BigMac"))
     let hosts_entries: u64 = 0
     if hosts_installed {
         let inside = false
         for raw in hosts_text.lines() {
             let l = raw.trim()
-            if l.starts_with("# BEGIN BigMac") { inside = true; continue }
-            if l.starts_with("# END BigMac") { break }
+            if l.starts_with("# BEGIN Lockbay") || l.starts_with("# BEGIN BigMac") { inside = true; continue }
+            if l.starts_with("# END Lockbay") || l.starts_with("# END BigMac") { break }
             if inside && l.starts_with("0.0.0.0 ") { hosts_entries = hosts_entries + 1 }
         }
     }
@@ -846,11 +849,11 @@ pub fn apply_firewall_stealth(enabled: bool, stealth: bool, db_path: str, home: 
 pub fn block_ip_pf(ip: str, db_path: str, home: str, user: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let clean = ip.trim()
     if !is_valid_block_ip(clean) { return "Enter a valid non-loopback IPv4, IPv6, or CIDR address." }
-    let cmd = "/sbin/pfctl -a com.apple/bigmac -t bigmac_blocked -T add ${shell_quote(clean)}"
+    let cmd = "/sbin/pfctl -a com.apple/lockbay -t lockbay_blocked -T add ${shell_quote(clean)}"
     let script = "do shell script \"${applescript_escape(cmd)}\" with administrator privileges"
     let r = run_cmd("/usr/bin/osascript", ["-e", script], 120000u64)
     if r.ok {
-        record_block_event(db_path, "pf_block", clean, "block", "Added to pf table bigmac_blocked", true, home, user)
+        record_block_event(db_path, "pf_block", clean, "block", "Added to pf table lockbay_blocked", true, home, user)
         ""
     } else {
         let msg = if r.stderr.contains("-128") || r.stderr.contains("User canceled") { "Administrator prompt was cancelled." } else { r.stderr.trim() }
@@ -861,11 +864,11 @@ pub fn block_ip_pf(ip: str, db_path: str, home: str, user: str) -> str needs { s
 
 pub fn unblock_ip_pf(ip: str, db_path: str, home: str, user: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let clean = ip.trim()
-    let cmd = "/sbin/pfctl -a com.apple/bigmac -t bigmac_blocked -T delete ${shell_quote(clean)}"
+    let cmd = "/sbin/pfctl -a com.apple/lockbay -t lockbay_blocked -T delete ${shell_quote(clean)}"
     let script = "do shell script \"${applescript_escape(cmd)}\" with administrator privileges"
     let r = run_cmd("/usr/bin/osascript", ["-e", script], 120000u64)
     if r.ok {
-        record_block_event(db_path, "pf_block", clean, "unblock", "Removed from pf table bigmac_blocked", true, home, user)
+        record_block_event(db_path, "pf_block", clean, "unblock", "Removed from pf table lockbay_blocked", true, home, user)
         ""
     } else {
         let msg = if r.stderr.contains("-128") || r.stderr.contains("User canceled") { "Administrator prompt was cancelled." } else { r.stderr.trim() }
@@ -877,7 +880,7 @@ pub fn unblock_ip_pf(ip: str, db_path: str, home: str, user: str) -> str needs {
 priv fn is_protected_process(pid_n: u64, proc_name: str) -> bool {
     if pid_n < 2 { return true }
     let lower = ascii_lower(proc_name.trim())
-    lower == "bigmac" || lower == "bigmac-blood" || lower == "launchd" || lower == "kernel_task" || lower == "windowserver"
+    lower == "lockbay" || lower == "bigmac" || lower == "bigmac-blood" || lower == "launchd" || lower == "kernel_task" || lower == "windowserver"
 }
 
 priv fn signal_pid_with_fallback(sig: str, pid_n: u64) -> (bool, bool, str) needs { std.sys.Process, std.sys.Fs } {

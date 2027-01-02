@@ -2,7 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:BigMac.App.Controls"
         x:Class="BigMac.App.Views.MainWindow"
-        Title="BigMac for Windows"
+        Title="Lockbay for Windows"
         Width="1160"
         Height="740"
         MinWidth="920"
@@ -29,7 +29,7 @@
               <Image Source="avares://BigMac/Assets/AppIcon.png" Stretch="UniformToFill" />
             </Border>
             <StackPanel Grid.Column="1" VerticalAlignment="Center">
-              <TextBlock Text="BigMac" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+              <TextBlock Text="Lockbay" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
               <TextBlock Text="Local, on demand" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
             </StackPanel>
             <Button Grid.Column="2"

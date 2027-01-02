@@ -344,7 +344,7 @@ pub fn uninstall_app(
     if !as_root.is_empty() || !sys_plists.is_empty() {
         used_admin = true
         let stamp = now_seconds()
-        let stage = "/private/var/tmp/BigMac-removal-${stamp}"
+        let stage = "/private/var/tmp/Lockbay-removal-${stamp}"
         let cmds: Vec<str> = ["D=${shell_quote(stage)}; /bin/mkdir -m 700 -- \"$$D\" || exit 1"]
         for pl in sys_plists {
             cmds.push("/bin/launchctl bootout system ${shell_quote(pl)} 2>/dev/null")

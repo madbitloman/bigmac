@@ -70,7 +70,7 @@ pub struct StoreStats {
 }
 
 pub fn default_db_path(home: str) -> str {
-    "${strip_trailing_slash(home)}/Library/Application Support/BigMac/bigmac-blood.sqlite"
+    "${strip_trailing_slash(home)}/Library/Application Support/Lockbay/lockbay.sqlite"
 }
 
 priv fn open_db(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -613,7 +613,7 @@ pub fn export_diagnostics_markdown(db_path: str, home: str, user: str) -> str ne
     let evs = recent_block_events(db_path, 30)
     let runs = recent_audit_runs(db_path, 10)
     let lines: Vec<str> = [
-        "# BigMac (Blood) Diagnostic Report",
+        "# Lockbay Diagnostic Report",
         "",
         "- Database: ${tilde_path(st.path, home)} (${format_bytes(st.size_bytes)})",
         "- Records: ${st.error_count} logs, ${st.event_count} events, ${st.audit_runs} audit runs, ${st.ext_snapshots} extension snapshots, ${st.reviews} review decisions",

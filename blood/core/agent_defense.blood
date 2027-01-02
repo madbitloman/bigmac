@@ -503,7 +503,7 @@ pub fn scan_live_agentic_activity(
         let first_v: view str = p.args[0..sp]
         let first = first_v.to_owned()
         let bin = ascii_lower(basename(first))
-        if bin == "bigmac" || bin == "bigmac-blood" { continue }
+        if bin == "lockbay" || bin == "bigmac" || bin == "bigmac-blood" { continue }
 
         // A. Browser launched with CDP debugging port / disabled web security / forced --load-extension
         let is_browser = bin == "chrome" || bin == "google" || bin == "brave" || bin == "firefox" || bin == "opera"

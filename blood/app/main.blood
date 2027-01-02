@@ -33,7 +33,6 @@ pub enum Msg {
     OpenSafariExtensions,
     OpenTrash,
     ReplayBurgerRelief,
-    ReplayPurgeSweep,
     DismissPurgeSweep,
     OpenBrowser { browser: str },
     OpenExtensionInBrowser { browser: str, ext_id: str },
@@ -304,6 +303,7 @@ pub struct AppState {
     purge_frames: Vec<ui.ImageId>,
     purge_frame: u64,
     purge_playing: bool,
+    purge_hold_ticks: u64,
     purge_summary: str,
     empty_clean_img: ui.ImageId,
     empty_dup_img: ui.ImageId,
@@ -454,6 +454,7 @@ priv fn initial_state() -> AppState needs { std.sys.Env, std.sys.Clock } {
         purge_frames: [],
         purge_frame: 0u64,
         purge_playing: false,
+        purge_hold_ticks: 0u64,
         purge_summary: "",
         empty_clean_img: ui.ImageId.none(),
         empty_dup_img: ui.ImageId.none(),
@@ -925,6 +926,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
                 s.purge_summary = "Removed ${removed_n} item(s) · freed ${core.format_bytes(outcome.freed_bytes)}"
                 s.purge_frame = 0u64
                 s.purge_playing = true
+                s.purge_hold_ticks = 80u64
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -940,6 +942,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
                 s.purge_summary = "Moved ${removed} duplicate file(s) (${core.format_bytes(freed)}) to Trash."
                 s.purge_frame = 0u64
                 s.purge_playing = true
+                s.purge_hold_ticks = 80u64
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -954,6 +957,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
                 s.purge_summary = "Moved ${outcome.removed_count} item(s) (${core.format_bytes(outcome.freed_bytes)}) to Trash."
                 s.purge_frame = 0u64
                 s.purge_playing = true
+                s.purge_hold_ticks = 80u64
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -973,6 +977,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
                 }
                 s.purge_frame = 0u64
                 s.purge_playing = true
+                s.purge_hold_ticks = 80u64
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -1002,6 +1007,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
                 s.purge_summary = move purge_summary
                 s.purge_frame = 0u64
                 s.purge_playing = true
+                s.purge_hold_ticks = 80u64
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -1018,6 +1024,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
                 s.purge_summary = move purge_summary
                 s.purge_frame = 0u64
                 s.purge_playing = true
+                s.purge_hold_ticks = 80u64
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -1057,12 +1064,16 @@ priv fn on_msg(
                 } else {
                     s.purge_playing = false
                 }
+            } else if s.purge_hold_ticks > 0 {
+                s.purge_hold_ticks = s.purge_hold_ticks - 1
+                if s.purge_hold_ticks == 0 {
+                    s.purge_summary = ""
+                }
             }
         }
         Msg.OpenTrash => { core.open_trash_folder(s.home) }
         Msg.ReplayBurgerRelief => { s.burger_frame = 0u64; s.burger_playing = true }
-        Msg.ReplayPurgeSweep => { s.purge_frame = 0u64; s.purge_playing = true }
-        Msg.DismissPurgeSweep => { s.purge_summary = ""; s.purge_playing = false }
+        Msg.DismissPurgeSweep => { s.purge_summary = ""; s.purge_playing = false; s.purge_hold_ticks = 0u64 }
         Msg.Tick => {
             if (s.pane is Pane.Overview) && !s.metrics_in_flight {
                 s.metrics_in_flight = true
@@ -1594,7 +1605,8 @@ priv fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     let main_st = v.style(ui.Style { bg: Option.Some(C_CANVAS), pad: pad_all(22.0) })
     let sec_lbl = v.style(style_text(11.0, C_TERTIARY, ui.FACE_SEMIBOLD))
 
-    v.row("root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, style: root_st }) { mut v =>
+    v.stack("app_stack", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+      v.row("root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, style: root_st }) { mut v =>
         // Left Sidebar (232pt — exact 1-to-1 with `ContentView.Sidebar`, clean single-line footer!)
         v.col("sidebar", ui.Box { w: ui.Sizing.Fixed { pt: 232.0 }, h: ui.Sizing.Fill, gap: 4.0, style: side_st }) { mut v =>
             draw_nav_row(mut v, "nav_ov", "gauge.with.dots.needle.33percent", "Overview", "", C_SECONDARY, false, Pane.Overview, s.pane)
@@ -1662,7 +1674,6 @@ priv fn draw_app(s: AppState, mut v: ui.View<Msg>) {
         }
         v.scroll(scroll_key, ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill, style: main_st }) { mut v =>
             v.col("pane_col", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Hug, gap: 12.0 }) { mut v =>
-                draw_purge_sweep_banner(s, mut v)
                 if !s.banner.is_empty() {
                     let b_st = v.style(style_callout(if s.banner_is_error { C_RED } else { C_BORDER }))
                     let txt_st = v.style(style_text(12.5, if s.banner_is_error { C_RED } else { C_TEXT }, ui.FACE_MEDIUM))
@@ -1687,6 +1698,21 @@ priv fn draw_app(s: AppState, mut v: ui.View<Msg>) {
                 }
             }
         }
+      }
+      // Top-of-screen floating removal overlay (auto-dismisses after playing; no Replay button)
+      if !s.purge_summary.is_empty() {
+          v.col(
+              "purge_overlay_wrap",
+              ui.Box {
+                  w: ui.Sizing.Fill,
+                  h: ui.Sizing.Hug,
+                  align: ui.Align.Center,
+                  pad: ui.Insets { left: 24.0, top: 14.0, right: 24.0, bottom: 0.0 },
+              },
+          ) { mut v =>
+              draw_purge_sweep_overlay(s, mut v)
+          }
+      }
     }
 }
 
@@ -1920,7 +1946,7 @@ priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std
                     if s.in_flight > 0 {
                         r.sh.every("worker_poll", std.time.Duration { ns: 50000000i64 }, Msg.PollResults)
                     }
-                    if s.burger_playing || s.purge_playing {
+                    if s.burger_playing || s.purge_playing || s.purge_hold_ticks > 0 {
                         r.sh.every("anim_tick", std.time.Duration { ns: 42000000i64 }, Msg.AnimTick)
                     }
                     r.reconcile_windows()

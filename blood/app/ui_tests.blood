@@ -66,14 +66,28 @@ test "all 9 panes render cleanly in headless View across idle, scanning, and con
         draw_app(s, mut v_ext)
         assert v_ext.node_count() > 35
 
-        // 4. PurgeSweepBanner renders cleanly on Clean pane when purge_summary is active
-        s.purge_summary = "Moved 3 items (1.2 GB) to Trash"
-        s.purge_frame = 7u64
-        s.purge_playing = true
+        // 4. Floating top removal overlay rotates cleanly across all 3 animation variants (0 -> 1 -> 2 -> 0)
         s.pane = Pane.Clean
-        let v_purge = ui.View.new<Msg>(2048u64, 1180.0, 780.0)
-        draw_app(s, mut v_purge)
-        assert v_purge.node_count() > 35
+        start_purge_overlay(mut s, "Moved 3 items (1.2 GB) to Trash")
+        assert s.purge_variant == 0u64
+        let v_p0 = ui.View.new<Msg>(2048u64, 1180.0, 780.0)
+        draw_app(s, mut v_p0)
+        assert v_p0.node_count() > 35
+
+        start_purge_overlay(mut s, "Moved 1 app to Trash")
+        assert s.purge_variant == 1u64
+        let v_p1 = ui.View.new<Msg>(2048u64, 1180.0, 780.0)
+        draw_app(s, mut v_p1)
+        assert v_p1.node_count() > 35
+
+        start_purge_overlay(mut s, "Removed extension")
+        assert s.purge_variant == 2u64
+        let v_p2 = ui.View.new<Msg>(2048u64, 1180.0, 780.0)
+        draw_app(s, mut v_p2)
+        assert v_p2.node_count() > 35
+
+        start_purge_overlay(mut s, "Cycle back")
+        assert s.purge_variant == 0u64
 
         // 5. Suspicious Network socket with Isolate + Terminate confirmation renders cleanly
         s.net_scanned = true

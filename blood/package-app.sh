@@ -25,8 +25,10 @@ ffmpeg -y -i "$ROOT/Resources/AppIcon.png" -vf "scale=128:128" -f rawvideo -pix_
 # 24-frame CeramicBurgerRelief (128x128 RGBA pack)
 ffmpeg -y -framerate 24 -i "$ROOT/Resources/Assets/burger_relief/frame_%02d.png" -vf "scale=128:128" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/burger_relief_24.rgba" -loglevel error
 
-# 24-frame Bloodshot PurgeSweepBanner (480x136 RGBA pack)
-ffmpeg -y -framerate 24 -i "$ROOT/Resources/Assets/purge_sweep/frame_%02d.png" -vf "scale=480:136:force_original_aspect_ratio=increase,crop=480:136" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/purge_sweep_24.rgba" -loglevel error
+# 3 distinct 24-frame halftone CRT removal overlays (480x222 exact aspect ratio, zero cropping)
+ffmpeg -y -framerate 24 -i "$ROOT/Resources/Assets/purge_sweep/frame_%02d.png" -vf "scale=480:222" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/purge_sweep_24.rgba" -loglevel error
+ffmpeg -y -framerate 24 -i "$ROOT/Resources/Assets/purge_airlock/frame_%02d.png" -vf "scale=480:222" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/purge_airlock_24.rgba" -loglevel error
+ffmpeg -y -framerate 24 -i "$ROOT/Resources/Assets/purge_shred/frame_%02d.png" -vf "scale=480:222" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/purge_shred_24.rgba" -loglevel error
 
 # Original empty-state editorial artwork
 ffmpeg -y -i "$ROOT/Resources/Assets/empty_clean_dark.jpg" -vf "scale=220:124:force_original_aspect_ratio=increase,crop=220:124" -f rawvideo -pix_fmt rgba "$BLOOD_DIR/assets/empty_clean.rgba" -loglevel error
@@ -37,6 +39,8 @@ ffmpeg -y -i "$ROOT/Resources/Assets/empty_security.png" -vf "scale=220:124:forc
 cp "$BLOOD_DIR/assets/app_icon.rgba" "$ASSETS_OUT/"
 cp "$BLOOD_DIR/assets/burger_relief_24.rgba" "$ASSETS_OUT/"
 cp "$BLOOD_DIR/assets/purge_sweep_24.rgba" "$ASSETS_OUT/"
+cp "$BLOOD_DIR/assets/purge_airlock_24.rgba" "$ASSETS_OUT/"
+cp "$BLOOD_DIR/assets/purge_shred_24.rgba" "$ASSETS_OUT/"
 cp "$BLOOD_DIR/assets/empty_clean.rgba" "$ASSETS_OUT/"
 cp "$BLOOD_DIR/assets/empty_duplicates.rgba" "$ASSETS_OUT/"
 cp "$BLOOD_DIR/assets/empty_network.rgba" "$ASSETS_OUT/"

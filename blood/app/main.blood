@@ -301,6 +301,10 @@ pub struct AppState {
     burger_frame: u64,
     burger_playing: bool,
     purge_frames: Vec<ui.ImageId>,
+    purge_airlock_frames: Vec<ui.ImageId>,
+    purge_shred_frames: Vec<ui.ImageId>,
+    purge_variant: u64,
+    purge_next_variant: u64,
     purge_frame: u64,
     purge_playing: bool,
     purge_hold_ticks: u64,
@@ -452,6 +456,10 @@ priv fn initial_state() -> AppState needs { std.sys.Env, std.sys.Clock } {
         burger_frame: 0u64,
         burger_playing: true,
         purge_frames: [],
+        purge_airlock_frames: [],
+        purge_shred_frames: [],
+        purge_variant: 0u64,
+        purge_next_variant: 0u64,
         purge_frame: 0u64,
         purge_playing: false,
         purge_hold_ticks: 0u64,
@@ -815,6 +823,15 @@ priv fn push_cpu_sample(mut s: AppState, pct: f32) {
     }
 }
 
+priv fn start_purge_overlay(mut s: AppState, move summary: str) {
+    s.purge_variant = s.purge_next_variant
+    s.purge_next_variant = (s.purge_next_variant + 1u64) % 3u64
+    s.purge_summary = move summary
+    s.purge_frame = 0u64
+    s.purge_playing = true
+    s.purge_hold_ticks = 80u64
+}
+
 priv fn dispatch_fast(mut s: AppState, fast_tx: std.sync.Sink<Job>, move job: Job) {
     let _ = fast_tx.send(move job)
     s.in_flight = s.in_flight + 1
@@ -902,7 +919,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
             s.audit_findings = move findings
             s.audit_runs = move runs
             s.audit_scanned = true
-            s.banner = "Audit complete: ${s.audit_findings.len()} observations logged to SQLite"
+            s.banner = "Audit complete: ${s.audit_findings.len()} observations recorded"
             s.banner_is_error = false
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -923,10 +940,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
             } else {
                 s.banner = ""
                 s.banner_is_error = false
-                s.purge_summary = "Removed ${removed_n} item(s) · freed ${core.format_bytes(outcome.freed_bytes)}"
-                s.purge_frame = 0u64
-                s.purge_playing = true
-                s.purge_hold_ticks = 80u64
+                start_purge_overlay(mut s, "Removed ${removed_n} item(s) · freed ${core.format_bytes(outcome.freed_bytes)}")
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -939,10 +953,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
             } else {
                 s.banner = ""
                 s.banner_is_error = false
-                s.purge_summary = "Moved ${removed} duplicate file(s) (${core.format_bytes(freed)}) to Trash."
-                s.purge_frame = 0u64
-                s.purge_playing = true
-                s.purge_hold_ticks = 80u64
+                start_purge_overlay(mut s, "Moved ${removed} duplicate file(s) (${core.format_bytes(freed)}) to Trash.")
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -954,10 +965,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
             } else {
                 s.banner = ""
                 s.banner_is_error = false
-                s.purge_summary = "Moved ${outcome.removed_count} item(s) (${core.format_bytes(outcome.freed_bytes)}) to Trash."
-                s.purge_frame = 0u64
-                s.purge_playing = true
-                s.purge_hold_ticks = 80u64
+                start_purge_overlay(mut s, "Moved ${outcome.removed_count} item(s) (${core.format_bytes(outcome.freed_bytes)}) to Trash.")
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -970,14 +978,12 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
             } else {
                 s.banner = ""
                 s.banner_is_error = false
-                s.purge_summary = if !outcome.note.is_empty() {
+                let sum = if !outcome.note.is_empty() {
                     "Moved ${outcome.removed_count} extension item(s) to Trash. ${outcome.note}"
                 } else {
                     "Moved ${outcome.removed_count} extension item(s) to Trash."
                 }
-                s.purge_frame = 0u64
-                s.purge_playing = true
-                s.purge_hold_ticks = 80u64
+                start_purge_overlay(mut s, move sum)
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -1004,10 +1010,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
             s.banner = move banner
             s.banner_is_error = is_error
             if !purge_summary.is_empty() {
-                s.purge_summary = move purge_summary
-                s.purge_frame = 0u64
-                s.purge_playing = true
-                s.purge_hold_ticks = 80u64
+                start_purge_overlay(mut s, move purge_summary)
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -1021,10 +1024,7 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
             s.banner = move banner
             s.banner_is_error = is_error
             if !purge_summary.is_empty() {
-                s.purge_summary = move purge_summary
-                s.purge_frame = 0u64
-                s.purge_playing = true
-                s.purge_hold_ticks = 80u64
+                start_purge_overlay(mut s, move purge_summary)
             }
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
@@ -1059,7 +1059,14 @@ priv fn on_msg(
                 }
             }
             if s.purge_playing {
-                if s.purge_frame + 1 < s.purge_frames.len() {
+                let p_len = if s.purge_variant == 1u64 && !s.purge_airlock_frames.is_empty() {
+                    s.purge_airlock_frames.len()
+                } else if s.purge_variant == 2u64 && !s.purge_shred_frames.is_empty() {
+                    s.purge_shred_frames.len()
+                } else {
+                    s.purge_frames.len()
+                }
+                if s.purge_frame + 1 < p_len {
                     s.purge_frame = s.purge_frame + 1
                 } else {
                     s.purge_playing = false
@@ -1959,7 +1966,10 @@ priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std
                         opened = true
                         let logo_bytes = load_raw_asset("app_icon.rgba", 128u64 * 128u64 * 4u64)
                         let relief_pack = load_raw_asset("burger_relief_24.rgba", 128u64 * 128u64 * 4u64 * 24u64)
-                        let purge_pack = load_raw_asset("purge_sweep_24.rgba", 480u64 * 136u64 * 4u64 * 24u64)
+                        let purge_bytes = 480u64 * 222u64 * 4u64 * 24u64
+                        let purge_pack = load_raw_asset("purge_sweep_24.rgba", purge_bytes)
+                        let airlock_pack = load_raw_asset("purge_airlock_24.rgba", purge_bytes)
+                        let shred_pack = load_raw_asset("purge_shred_24.rgba", purge_bytes)
                         let ec_bytes = load_raw_asset("empty_clean.rgba", 220u64 * 124u64 * 4u64)
                         let ed_bytes = load_raw_asset("empty_duplicates.rgba", 220u64 * 124u64 * 4u64)
                         let en_bytes = load_raw_asset("empty_network.rgba", 240u64 * 124u64 * 4u64)
@@ -1972,7 +1982,13 @@ priv fn run_gui(move state: AppState) -> u8 needs { std.sys.Fs, std.sys.Env, std
                                 s.burger_frames = upload_sprite_pack(mut win, rp, 128u64, 128u64, 24u64)
                             }
                             if purge_pack is Option.Some(pp) {
-                                s.purge_frames = upload_sprite_pack(mut win, pp, 480u64, 136u64, 24u64)
+                                s.purge_frames = upload_sprite_pack(mut win, pp, 480u64, 222u64, 24u64)
+                            }
+                            if airlock_pack is Option.Some(ap) {
+                                s.purge_airlock_frames = upload_sprite_pack(mut win, ap, 480u64, 222u64, 24u64)
+                            }
+                            if shred_pack is Option.Some(sp) {
+                                s.purge_shred_frames = upload_sprite_pack(mut win, sp, 480u64, 222u64, 24u64)
                             }
                             if ec_bytes is Option.Some(b) { s.empty_clean_img = win.upload_image(b.view_of(), 220u64, 124u64) }
                             if ed_bytes is Option.Some(b) { s.empty_dup_img = win.upload_image(b.view_of(), 220u64, 124u64) }

@@ -62,7 +62,7 @@ pub fn draw_adblock(s: AppState, mut v: ui.View<Msg>) {
         if s.posture.hosts_installed {
             v.text("ady_b", "${s.posture.hosts_entries} ad and tracker domains currently routed to 0.0.0.0 in BigMac's /etc/hosts section.", body)
         } else {
-            v.text("ady_b", "No BigMac blocklist section is installed in /etc/hosts. BigMac validates drift against local SQLite whenever system-wide blocking is configured.", sub)
+            v.text("ady_b", "No BigMac blocklist section is installed in /etc/hosts. BigMac automatically checks for drift whenever system-wide blocking is configured.", sub)
         }
     }
 }
@@ -129,7 +129,7 @@ pub fn draw_extensions(s: AppState, mut v: ui.View<Msg>) {
                 v.text("ex_es", "Inspecting Chrome, Opera, Brave, Arc, Edge, Vivaldi, Firefox and Safari manifests and scripts.", sub)
             } else {
                 v.text("ex_et", "No browser extensions scanned yet", et)
-                v.text("ex_es", "Scans Chrome, Brave, Arc, Edge, Vivaldi, Opera, Firefox and Safari manifests + JavaScript and tracks permission drift in SQLite.", sub)
+                v.text("ex_es", "Scans Chrome, Brave, Arc, Edge, Vivaldi, Opera, Firefox and Safari manifests + JavaScript and tracks permission changes across scans.", sub)
                 v.button_styled("ex_escan", "Scan", prim, Msg.ScanExtensions)
             }
         }
@@ -564,7 +564,7 @@ pub fn draw_audit(s: AppState, mut v: ui.View<Msg>) {
         let ct = v.style(style_text(14.0, C_TEXT, ui.FACE_SEMIBOLD))
         let mono = v.style(style_text(11.5, C_SECONDARY, ui.FACE_MONO))
         v.col("au_hcard", ui.Box { w: ui.Sizing.Fill, gap: 6.0, style: card }) { mut v =>
-            v.text("auh_t", "Saved Audit Runs (SQLite)", ct)
+            v.text("auh_t", "Saved Audit Runs", ct)
             let ri: u64 = 0
             while ri < s.audit_runs.len() && ri < 10 {
                 let r = s.audit_runs[ri]
@@ -713,7 +713,7 @@ pub fn draw_settings(s: AppState, mut v: ui.View<Msg>) {
     let sub = v.style(style_text(12.0, C_SECONDARY))
     let mono = v.style(style_text(11.5, C_SECONDARY, ui.FACE_MONO))
 
-    draw_pane_header(mut v, "dg_hdr", "Settings & Diagnostics", "Local-first configuration, permissions, and redacted SQLite telemetry.") { mut v =>
+    draw_pane_header(mut v, "dg_hdr", "Settings & Diagnostics", "Local-first configuration, permissions, and redacted diagnostics.") { mut v =>
         v.button_styled("dg_rf", "Refresh", ghost, Msg.RefreshDiagnostics)
         v.button_styled("dg_cp", "Copy Redacted Bug Report", prim, Msg.CopyBugReport)
         v.button_styled("dg_cl", "Clear Logs", danger, Msg.ClearErrorLogs)
@@ -730,14 +730,14 @@ pub fn draw_settings(s: AppState, mut v: ui.View<Msg>) {
         v.text("dgp_d", "Unlocks protected caches, Mail data and restricted folders for a more complete scan. BigMac runs locally in Blood with zero telemetry.", sub)
     }
 
-    // SQLite Store Metrics Card
+    // Local History Metrics Card
     v.col("dg_db", ui.Box { w: ui.Sizing.Fill, gap: 10.0, style: card }) { mut v =>
-        v.text("dgb_t", "Local SQLite Database (bsqlite)", ct)
-        v.text("dgb_p", core.tilde_path(s.db_path, s.home), mono)
+        v.text("dgb_t", "Local History & Storage", ct)
+        v.text("dgb_p", "Stored locally on this Mac with zero telemetry.", sub)
         v.row("dgb_st", ui.Box { w: ui.Sizing.Fill, gap: 24.0 }) { mut v =>
-            draw_big_stat(mut v, "dbs_sz", "DB Size", core.format_bytes(s.db_stats.size_bytes), C_TEXT, Option.None)
+            draw_big_stat(mut v, "dbs_sz", "History Size", core.format_bytes(s.db_stats.size_bytes), C_TEXT, Option.None)
             draw_big_stat(mut v, "dbs_er", "Errors", "${s.db_stats.error_count}", if s.db_stats.error_count > 0 { C_RED } else { C_TEXT }, Option.None)
-            draw_big_stat(mut v, "dbs_ev", "Block Events", "${s.db_stats.event_count}", C_TEXT, Option.None)
+            draw_big_stat(mut v, "dbs_ev", "Actions", "${s.db_stats.event_count}", C_TEXT, Option.None)
             draw_big_stat(mut v, "dbs_au", "Audit Runs", "${s.db_stats.audit_runs}", C_TEXT, Option.None)
             draw_big_stat(mut v, "dbs_ex", "Ext Snapshots", "${s.db_stats.ext_snapshots}", C_TEXT, Option.None)
         }
@@ -799,7 +799,7 @@ priv fn draw_proc_action_confirm(act: PendingProcAction, mut v: ui.View<Msg>, ke
             v.text("${key}_ep", act.endpoint, mono)
         }
         let desc = if act.is_terminate {
-            "Ends this process immediately. Use Force Kill (SIGKILL) if it ignores SIGTERM. Action is recorded in local SQLite history."
+            "Ends this process immediately. Use Force Kill (SIGKILL) if it ignores SIGTERM. Action is recorded in local history."
         } else if !act.remote_ip.is_empty() {
             "Freezes execution via SIGSTOP so it cannot run or exfiltrate data (reversible via Resume). You can also block remote IP ${act.remote_ip} in pf."
         } else {

@@ -116,9 +116,63 @@ pub struct ConnectionEntry {
     command: str,
     proto: str,
     endpoint: str,
+    remote_ip: str,
     is_listening: bool,
+    is_stopped: bool,
     risk: RiskLevel,
     signal: str,
+}
+
+/// Extracts the remote IP address from an `lsof` endpoint like `192.168.1.5:51234->203.0.113.45:443`.
+pub fn extract_remote_ip(endpoint: str) -> str {
+    let arrow = try { endpoint.find("->")? } catch { std.NotFound { .. } => return "" }
+    let rhs_v: view str = endpoint[(arrow + 2)..endpoint.len()]
+    let rhs = rhs_v.to_owned().trim()
+    if rhs.is_empty() { return "" }
+    let host = if rhs.starts_with("[") {
+        let rb = try { rhs.find("]")? } catch { std.NotFound { .. } => return "" }
+        let hv: view str = rhs[1..rb]
+        hv.to_owned()
+    } else {
+        // Last colon separates host:port for IPv4
+        let last_c: u64 = rhs.len()
+        let i: u64 = 0
+        while i < rhs.len() {
+            if rhs.byte(i) == 58u8 { last_c = i }
+            i = i + 1
+        }
+        if last_c < rhs.len() {
+            let hv: view str = rhs[0..last_c]
+            hv.to_owned()
+        } else {
+            rhs
+        }
+    }
+    if is_valid_block_ip(host) { host } else { "" }
+}
+
+priv fn read_process_states_and_paths() -> (Map<str, bool>, Map<str, str>) needs { std.sys.Process, std.sys.Fs } {
+    let stopped: Map<str, bool> = Map.new()
+    let comms: Map<str, str> = Map.new()
+    let ps = run_cmd("/bin/ps", ["-A", "-o", "pid=,state=,comm="], 3000u64)
+    if !ps.ok { return (stopped, comms) }
+    for raw in ps.stdout.lines() {
+        let l = raw.trim()
+        if l.is_empty() { continue }
+        let sp1 = try { l.find(" ")? } catch { std.NotFound { .. } => continue }
+        let pid_v: view str = l[0..sp1]
+        let pid = pid_v.to_owned().trim()
+        let rest1_v: view str = l[(sp1 + 1)..l.len()]
+        let rest1 = rest1_v.to_owned().trim()
+        let sp2 = try { rest1.find(" ")? } catch { std.NotFound { .. } => continue }
+        let st_v: view str = rest1[0..sp2]
+        let st = st_v.to_owned().trim()
+        let comm_v: view str = rest1[(sp2 + 1)..rest1.len()]
+        let comm = comm_v.to_owned().trim()
+        stopped.insert(pid.clone(), st.starts_with("T"))
+        comms.insert(pid, comm)
+    }
+    (stopped, comms)
 }
 
 pub struct FirewallPosture {
@@ -132,6 +186,7 @@ pub struct FirewallPosture {
 }
 
 pub fn scan_network_sockets() -> Vec<ConnectionEntry> needs { std.sys.Process, std.sys.Fs } {
+    let (stopped_map, comm_map) = read_process_states_and_paths()
     let res = run_cmd("/usr/sbin/lsof", ["-nP", "-iTCP", "-iUDP"], 8000u64)
     let out: Vec<ConnectionEntry> = []
     if !res.ok { return out }
@@ -152,11 +207,18 @@ pub fn scan_network_sockets() -> Vec<ConnectionEntry> needs { std.sys.Process, s
         let listening = raw.contains("(LISTEN)")
         let key = "${pid}|${proto}|${endpoint}"
         if !seen.insert(move key) { continue }
+        let remote_ip = if listening { "" } else { extract_remote_ip(endpoint) }
+        let is_stopped = stopped_map.lookup(pid) ?? false
+        let full_comm = comm_map.lookup(pid) ?? ""
         let risk = RiskLevel.None
         let sig = ""
         if listening && (endpoint.starts_with("*:") || endpoint.starts_with("0.0.0.0:")) {
             risk = RiskLevel.Low
             sig = "Listening on all interfaces"
+        }
+        if full_comm.starts_with("/tmp/") || full_comm.starts_with("/private/tmp/") || full_comm.starts_with("/Users/Shared/") {
+            risk = RiskLevel.High
+            sig = "Running from temp/shared path"
         }
         if endpoint.contains(":4444") || endpoint.contains(":1337") || endpoint.contains(":9001") {
             risk = RiskLevel.High
@@ -167,7 +229,9 @@ pub fn scan_network_sockets() -> Vec<ConnectionEntry> needs { std.sys.Process, s
             command: cmd,
             proto: proto,
             endpoint: endpoint,
+            remote_ip: remote_ip,
             is_listening: listening,
+            is_stopped: is_stopped,
             risk: risk,
             signal: sig,
         })
@@ -246,6 +310,12 @@ pub struct AuditFinding {
     detail: str,
     severity: RiskLevel,
     path: str,
+    pid: str,
+    is_stopped: bool,
+    ext_browser: str,
+    ext_id: str,
+    ext_removable: bool,
+    ext_remove_path: str,
     is_new: bool,
     content_hash: str,
 }
@@ -254,6 +324,7 @@ pub fn run_security_audit(home: str, db_path: str) -> Vec<AuditFinding> needs { 
     let prev_hashes = latest_audit_hashes(db_path)
     let has_prev = prev_hashes.len() > 0
     let findings: Vec<AuditFinding> = []
+    let (stopped_map, comm_map) = read_process_states_and_paths()
 
     // 1. Security posture checks
     let gk = run_cmd("/usr/sbin/spctl", ["--status"], 5000u64)
@@ -302,19 +373,53 @@ pub fn run_security_audit(home: str, db_path: str) -> Vec<AuditFinding> needs { 
         }
     }
 
+    // 2b. Suspicious running processes executed from /tmp or /Users/Shared
+    let pids_v = comm_map.keys_view()
+    for pid_k in pids_v {
+        let comm = comm_map.lookup(pid_k) ?? ""
+        if comm.starts_with("/tmp/") || comm.starts_with("/private/tmp/") || comm.starts_with("/Users/Shared/") {
+            let f = make_finding(
+                "proc:${pid_k}:${comm}",
+                "Suspicious Process",
+                "${basename(comm)} (PID ${pid_k})",
+                "Running binary from world-writable path ${comm} (ATT&CK T1059)",
+                RiskLevel.High,
+                comm,
+                has_prev,
+                prev_hashes,
+            )
+            f.pid = pid_k.clone()
+            f.is_stopped = stopped_map.lookup(pid_k) ?? false
+            findings.push(move f)
+        }
+    }
+
     // 3. Remote-access tools (banking/tech-support fraud surface, ATT&CK T1219)
     let rat_apps = ["TeamViewer", "AnyDesk", "RustDesk", "Parsec", "ScreenConnect", "Splashtop"]
     for rat in rat_apps {
         let p = "/Applications/${rat}.app"
         if path_exists(p) {
-            let running = process_running(rat)
+            let run_pid = ""
+            let run_stopped = false
+            for pid_k in pids_v {
+                let comm = comm_map.lookup(pid_k) ?? ""
+                if str_contains_ci(comm, rat) {
+                    run_pid = pid_k.clone()
+                    run_stopped = stopped_map.lookup(pid_k) ?? false
+                    break
+                }
+            }
+            let running = !run_pid.is_empty() || process_running(rat)
             let sev = if running { RiskLevel.High } else { RiskLevel.Medium }
             let note = if running {
-                "Remote-control software installed & currently running (ATT&CK T1219)"
+                "Remote-control software installed & currently running (PID ${run_pid}, ATT&CK T1219)"
             } else {
                 "Remote-control software installed in /Applications (ATT&CK T1219)"
             }
-            findings.push(make_finding("remote:${rat}", "Remote Access", rat, note, sev, p, has_prev, prev_hashes))
+            let f = make_finding("remote:${rat}", "Remote Access", rat, note, sev, p, has_prev, prev_hashes)
+            f.pid = run_pid
+            f.is_stopped = run_stopped
+            findings.push(move f)
         }
     }
 
@@ -361,7 +466,12 @@ pub fn run_security_audit(home: str, db_path: str) -> Vec<AuditFinding> needs { 
     for ext in exts {
         if risk_rank(ext.risk) >= 2 && !ext.reviewed {
             let reason = if !ext.issues.is_empty() { ext.issues[0].title.clone() } else { "Flagged browser extension" }
-            findings.push(make_finding(ext.id, "Browser Extension", "${ext.name} (${ext.browser})", reason, ext.risk, ext.path, has_prev, prev_hashes))
+            let f = make_finding(ext.id, "Browser Extension", "${ext.name} (${ext.browser})", reason, ext.risk, ext.path, has_prev, prev_hashes)
+            f.ext_browser = ext.browser.clone()
+            f.ext_id = ext.ext_id.clone()
+            f.ext_removable = ext.removable
+            f.ext_remove_path = ext.remove_path.clone()
+            findings.push(move f)
         }
     }
 
@@ -399,6 +509,12 @@ priv fn make_finding(
         detail: detail.clone(),
         severity: severity,
         path: path.clone(),
+        pid: "",
+        is_stopped: false,
+        ext_browser: "",
+        ext_id: "",
+        ext_removable: false,
+        ext_remove_path: "",
         is_new: is_new,
         content_hash: hash,
     }
@@ -643,9 +759,51 @@ pub fn open_safari_extensions_settings() needs { std.sys.Process, std.sys.Fs } {
     let _ = run_cmd("/usr/bin/open", ["x-apple.systempreferences:com.apple.Safari-Settings.extension"], 3000u64)
 }
 
+pub fn browser_app_name(browser: str) -> str {
+    if browser == "Chrome" { "Google Chrome" }
+    else if browser == "Brave" { "Brave Browser" }
+    else if browser == "Edge" { "Microsoft Edge" }
+    else { browser.clone() }
+}
+
+/// Returns the browser's extensions management URL for a given browser & extension ID.
+pub fn browser_extensions_url(browser: str, ext_id: str) -> str {
+    let clean_id = ext_id.trim()
+    if browser == "Safari" {
+        return "x-apple.systempreferences:com.apple.Safari-Settings.extension"
+    }
+    if browser == "Firefox" {
+        return "about:addons"
+    }
+    let scheme = if browser == "Opera" || browser == "Opera GX" { "opera" }
+        else if browser == "Brave" { "brave" }
+        else if browser == "Edge" { "edge" }
+        else if browser == "Arc" { "arc" }
+        else if browser == "Vivaldi" { "vivaldi" }
+        else { "chrome" }
+    if clean_id.is_empty() { "${scheme}://extensions" } else { "${scheme}://extensions/?id=${clean_id}" }
+}
+
 pub fn open_browser_app(browser: str) needs { std.sys.Process, std.sys.Fs } {
-    let app_name = if browser == "Chrome" { "Google Chrome" } else if browser == "Brave" { "Brave Browser" } else { browser.clone() }
+    let app_name = browser_app_name(browser)
     let _ = run_cmd("/usr/bin/open", ["-a", move app_name], 3000u64)
+}
+
+/// Opens the browser directly at its extensions page (or Safari Extensions Settings) and copies the URL for Chromium/Opera/Firefox.
+pub fn open_browser_extension_page(browser: str, ext_id: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let url = browser_extensions_url(browser, ext_id)
+    if browser == "Safari" {
+        let _ = run_cmd("/usr/bin/open", [url], 3000u64)
+        return "Opened Safari Extensions Settings."
+    }
+    let app_name = browser_app_name(browser)
+    // Copy exact internal URL to clipboard since macOS `open -a` sometimes blocks external `chrome://` / `opera://` deep links.
+    let _ = run_cmd("/bin/sh", ["-c", "printf '%s' ${shell_quote(url)} | /usr/bin/pbcopy"], 2000u64)
+    let r = run_cmd("/usr/bin/open", ["-a", app_name.clone(), url.clone()], 3000u64)
+    if !r.ok {
+        let _ = run_cmd("/usr/bin/open", ["-a", app_name], 3000u64)
+    }
+    "Opened ${browser} — extensions URL (${url}) copied to clipboard if the tab didn't focus."
 }
 
 pub fn trash_duplicate_files(paths: Vec<str>, home: str, db_path: str, user: str) -> (u64, u64, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
@@ -736,14 +894,151 @@ pub fn unblock_ip_pf(ip: str, db_path: str, home: str, user: str) -> str needs {
     }
 }
 
-pub fn kill_pid(pid: str, db_path: str, home: str, user: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+priv fn is_protected_process(pid_n: u64, proc_name: str) -> bool {
+    if pid_n < 2 { return true }
+    let lower = ascii_lower(proc_name.trim())
+    lower == "bigmac" || lower == "bigmac-blood" || lower == "launchd" || lower == "kernel_task" || lower == "windowserver"
+}
+
+priv fn signal_pid_with_fallback(sig: str, pid_n: u64) -> (bool, bool, str) needs { std.sys.Process, std.sys.Fs } {
+    let r = run_cmd("/bin/kill", ["-${sig}", "${pid_n}"], 3000u64)
+    if r.ok { return (true, false, "") }
+    let err = r.stderr.trim()
+    if err.contains("Operation not permitted") {
+        let cmd = "/bin/kill -${sig} ${pid_n}"
+        let script = "do shell script \"${applescript_escape(cmd)}\" with administrator privileges"
+        let ar = run_cmd("/usr/bin/osascript", ["-e", script], 120000u64)
+        if ar.ok { return (true, true, "") }
+        let aerr = if ar.stderr.contains("-128") || ar.stderr.contains("User canceled") {
+            "Administrator prompt was cancelled."
+        } else {
+            ar.stderr.trim()
+        }
+        return (false, true, aerr)
+    }
+    (false, false, if err.is_empty() { "Failed to send SIG${sig} to PID ${pid_n}" } else { err })
+}
+
+/// Isolates a suspicious process by freezing execution (`SIGSTOP`) and optionally blocking its remote IP in `pf`.
+pub fn isolate_pid(
+    pid: str,
+    proc_name: str,
+    remote_ip: str,
+    block_remote_ip: bool,
+    db_path: str,
+    home: str,
+    user: str,
+) -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let pid_n = std.num.parse_u64(pid.trim()) ?? 0u64
-    if pid_n < 2 { return "Refused: invalid PID" }
-    let r = run_cmd("/bin/kill", ["-TERM", "${pid_n}"], 3000u64)
+    if is_protected_process(pid_n, proc_name) {
+        return (false, "Refused: cannot isolate protected or self process (${proc_name}, PID ${pid}).")
+    }
+    let (ok, used_admin, err) = signal_pid_with_fallback("STOP", pid_n)
+    if !ok {
+        log_event(db_path, "ERROR", "Network", "Isolate SIGSTOP failed for ${proc_name} (PID ${pid_n}): ${err}", "", home, user)
+        record_block_event(db_path, "process_isolate", "${proc_name} (PID ${pid_n})", "sigstop", err, false, home, user)
+        return (false, err)
+    }
+    let ip_note = ""
+    if block_remote_ip && is_valid_block_ip(remote_ip) {
+        let perr = block_ip_pf(remote_ip, db_path, home, user)
+        if perr.is_empty() {
+            ip_note = " and blocked ${remote_ip} in pf"
+        } else {
+            ip_note = " (process frozen, but pf block failed: ${perr})"
+        }
+    }
+    let via = if used_admin { " with admin privileges" } else { "" }
+    let msg = "Isolated ${proc_name} (PID ${pid_n}) via SIGSTOP${via}${ip_note}."
+    record_block_event(db_path, "process_isolate", "${proc_name} (PID ${pid_n})", "sigstop", msg, true, home, user)
+    (true, msg)
+}
+
+/// Resumes a previously isolated (`SIGSTOP`) process via `SIGCONT`.
+pub fn resume_pid(pid: str, proc_name: str, db_path: str, home: str, user: str) -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let pid_n = std.num.parse_u64(pid.trim()) ?? 0u64
+    if pid_n < 2 { return (false, "Refused: invalid PID") }
+    let (ok, _, err) = signal_pid_with_fallback("CONT", pid_n)
+    if !ok {
+        log_event(db_path, "ERROR", "Network", "Resume SIGCONT failed for ${proc_name} (PID ${pid_n}): ${err}", "", home, user)
+        return (false, err)
+    }
+    let msg = "Resumed ${proc_name} (PID ${pid_n}) via SIGCONT."
+    record_block_event(db_path, "process_isolate", "${proc_name} (PID ${pid_n})", "sigcont", msg, true, home, user)
+    (true, msg)
+}
+
+/// Terminates a suspicious process (`SIGTERM` + `SIGCONT` for frozen tasks, or `SIGKILL` when forced).
+pub fn terminate_pid(
+    pid: str,
+    proc_name: str,
+    force: bool,
+    db_path: str,
+    home: str,
+    user: str,
+) -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let pid_n = std.num.parse_u64(pid.trim()) ?? 0u64
+    if is_protected_process(pid_n, proc_name) {
+        return (false, "Refused: cannot terminate protected or self process (${proc_name}, PID ${pid}).")
+    }
+    let sig = if force { "KILL" } else { "TERM" }
+    let (ok, used_admin, err) = signal_pid_with_fallback(sig, pid_n)
+    if !ok {
+        log_event(db_path, "ERROR", "Network", "Terminate SIG${sig} failed for ${proc_name} (PID ${pid_n}): ${err}", "", home, user)
+        record_block_event(db_path, "process_terminate", "${proc_name} (PID ${pid_n})", "sig${ascii_lower(sig)}", err, false, home, user)
+        return (false, err)
+    }
+    if !force {
+        // Wake a SIGSTOP-frozen process so it immediately receives and exits on SIGTERM.
+        let _ = run_cmd("/bin/kill", ["-CONT", "${pid_n}"], 1000u64)
+    }
+    let via = if used_admin { " with admin privileges" } else { "" }
+    let msg = "Terminated ${proc_name} (PID ${pid_n}) via SIG${sig}${via}."
+    record_block_event(db_path, "process_terminate", "${proc_name} (PID ${pid_n})", "sig${ascii_lower(sig)}", msg, true, home, user)
+    (true, msg)
+}
+
+pub fn kill_pid(pid: str, db_path: str, home: str, user: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let (ok, msg) = terminate_pid(pid, "PID ${pid}", false, db_path, home, user)
+    if ok { "" } else { msg }
+}
+
+/// Isolates a flagged LaunchAgent / LaunchDaemon by unloading it (`launchctl bootout`) and moving its `.plist` reversibly to Trash.
+pub fn isolate_persistence_item(plist_path: str, home: str, db_path: str, user: str) -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if !plist_path.ends_with(".plist") || !path_exists(plist_path) || is_protected(plist_path, home) {
+        return (false, "Refused: invalid or protected persistence item.")
+    }
+    let is_sys = plist_path.starts_with("/Library/Launch")
+    let name = basename(plist_path)
+    if !is_sys {
+        let uid = run_cmd("/usr/bin/id", ["-u"], 2000u64).stdout.trim()
+        if !uid.is_empty() {
+            let _ = run_cmd("/bin/launchctl", ["bootout", "gui/${uid}", plist_path.clone()], 5000u64)
+        }
+        let err = move_to_trash(plist_path, home)
+        if err.is_empty() {
+            let msg = "Isolated launch item ${name} (unloaded and moved to Trash)."
+            record_block_event(db_path, "persistence_isolate", plist_path, "bootout_trash", msg, true, home, user)
+            return (true, msg)
+        }
+        log_event(db_path, "ERROR", "Audit", "Failed isolating ${plist_path}: ${err}", "", home, user)
+        return (false, err)
+    }
+    // System-wide LaunchAgent/LaunchDaemon requires admin privileges
+    let trash_dest = "${strip_trailing_slash(home)}/.Trash/${name}.${now_seconds()}"
+    let cmd = "/bin/launchctl bootout system ${shell_quote(plist_path)} 2>/dev/null || true; /bin/mv ${shell_quote(plist_path)} ${shell_quote(trash_dest)}"
+    let script = "do shell script \"${applescript_escape(cmd)}\" with administrator privileges"
+    let r = run_cmd("/usr/bin/osascript", ["-e", script], 120000u64)
     if r.ok {
-        record_block_event(db_path, "process_kill", "PID ${pid_n}", "sigterm", "Sent SIGTERM", true, home, user)
-        ""
+        let msg = "Isolated system launch item ${name} (unloaded and moved to Trash)."
+        record_block_event(db_path, "persistence_isolate", plist_path, "bootout_trash", msg, true, home, user)
+        return (true, msg)
+    }
+    let err = if r.stderr.contains("-128") || r.stderr.contains("User canceled") {
+        "Administrator prompt was cancelled."
     } else {
         r.stderr.trim()
     }
+    log_event(db_path, "ERROR", "Audit", "Failed isolating system launch item ${plist_path}: ${err}", "", home, user)
+    (false, err)
 }

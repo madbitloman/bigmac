@@ -109,8 +109,9 @@ pub fn draw_extensions(s: AppState, mut v: ui.View<Msg>) {
             v.col("ex_conf", ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: warn_st }) { mut v =>
                 v.text("exc_t", "Remove ${target.name} (${target.browser})?", wt)
                 v.text("exc_p", core.tilde_path(target.remove_path, s.home), mono_p)
-                v.text("exc_m", "Moves the extension directory and its local extension settings reversibly to the Trash. Quit and reopen ${target.browser} if it is running.", body)
+                v.text("exc_m", "Moves the extension directory and its local extension settings reversibly to the Trash, or open ${target.browser} to uninstall it directly from the browser.", body)
                 v.row("exc_btns", ui.Box { w: ui.Sizing.Fill, gap: 8.0 }) { mut v =>
+                    v.button_styled("exc_br", "Open in ${target.browser}", ghost, Msg.OpenExtensionInBrowser { browser: target.browser.clone(), ext_id: target.ext_id.clone() })
                     v.spacer("exc_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
                     v.button_styled("exc_no", "Cancel", ghost, Msg.CancelRemoveExt)
                     v.button_styled("exc_yes", "Move Extension to Trash", danger, Msg.ConfirmRemoveExt)
@@ -189,20 +190,39 @@ pub fn draw_extensions(s: AppState, mut v: ui.View<Msg>) {
                             }
                             v.text("exs_${i}", summary, sub)
                         }
+                        let is_flagged = !ex.reviewed && (core.risk_rank(eff) >= 2 || !ex.drift.is_empty())
                         if !ex.drift.is_empty() { v.text("exch_${i}", "Changed", tag_chg) }
                         if ex.source == "Sideloaded" { v.text("exsl_${i}", "Sideloaded", tag_sl) }
                         draw_pill_dot(mut v, "exp_${i}", if ex.reviewed { "Reviewed" } else { core.risk_label(eff) }, risk_color(eff))
-                        v.button_styled("exrv_${i}", if ex.reviewed { "Unreview" } else { "Mark reviewed" }, ghost, Msg.ToggleExtReviewed { idx: i })
-                        if ex.removable {
-                            draw_icon_btn(mut v, "exfd_${i}", "folder", C_SECONDARY, Msg.RevealInFinder { path: ex.remove_path.clone() })
-                            draw_icon_btn(mut v, "exrm_${i}", "trash", C_RED, Msg.RequestRemoveExt { idx: i })
-                        } else if ex.browser == "Safari" {
-                            draw_icon_btn(mut v, "exsf_${i}", "gearshape", C_SECONDARY, Msg.OpenSafariExtensions)
+                        if is_flagged {
+                            if ex.removable {
+                                v.button_styled("exrmb_${i}", "Remove", danger, Msg.RequestRemoveExt { idx: i })
+                            }
+                            v.button_styled("exopb_${i}", "Open in ${ex.browser}", ghost, Msg.OpenExtensionInBrowser { browser: ex.browser.clone(), ext_id: ex.ext_id.clone() })
+                        } else {
+                            v.button_styled("exrv_${i}", if ex.reviewed { "Unreview" } else { "Mark reviewed" }, ghost, Msg.ToggleExtReviewed { idx: i })
+                            if ex.removable {
+                                draw_icon_btn(mut v, "exfd_${i}", "folder", C_SECONDARY, Msg.RevealInFinder { path: ex.remove_path.clone() })
+                                draw_icon_btn(mut v, "exrm_${i}", "trash", C_RED, Msg.RequestRemoveExt { idx: i })
+                            } else if ex.browser == "Safari" {
+                                draw_icon_btn(mut v, "exsf_${i}", "gearshape", C_SECONDARY, Msg.OpenSafariExtensions)
+                            }
+                            draw_icon_btn(mut v, "exop_${i}", "arrow.up.right.square", C_SECONDARY, Msg.OpenExtensionInBrowser { browser: ex.browser.clone(), ext_id: ex.ext_id.clone() })
                         }
-                        draw_icon_btn(mut v, "exop_${i}", "arrow.up.right.square", C_SECONDARY, Msg.OpenBrowser { browser: ex.browser.clone() })
                     }
                     if is_exp {
                         draw_hairline(mut v, "exhl_${i}")
+                        v.row("exac_${i}", ui.Box { w: ui.Sizing.Fill, gap: 8.0, align: ui.Align.Center }) { mut v =>
+                            v.button_styled("exrvx_${i}", if ex.reviewed { "Unreview" } else { "Mark reviewed" }, ghost, Msg.ToggleExtReviewed { idx: i })
+                            v.button_styled("exopx_${i}", "Open in ${ex.browser} (${core.browser_extensions_url(ex.browser, ex.ext_id)})", ghost, Msg.OpenExtensionInBrowser { browser: ex.browser.clone(), ext_id: ex.ext_id.clone() })
+                            if ex.removable {
+                                v.button_styled("exrmx_${i}", "Remove to Trash", danger, Msg.RequestRemoveExt { idx: i })
+                            }
+                            v.spacer("exacsp_${i}", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                            if ex.removable {
+                                draw_icon_btn(mut v, "exfdx_${i}", "folder", C_SECONDARY, Msg.RevealInFinder { path: ex.remove_path.clone() })
+                            }
+                        }
                         v.text("expth_${i}", "Path: ${core.tilde_path(ex.path, s.home)}", mono)
                         if !ex.permissions.is_empty() {
                             v.text("experm_${i}", "Permissions: ${std.text.join(ex.permissions, ", ")}", sub)
@@ -275,6 +295,13 @@ pub fn draw_network(s: AppState, mut v: ui.View<Msg>) {
     draw_pane_header(mut v, "nw_hdr", "Network", status) { mut v =>
         v.button_styled("nw_live", if s.net_live { "Stop Live" } else { "Watch Live" }, if s.net_live { danger } else { ghost }, Msg.ToggleNetLive)
         v.button_styled("nw_sc", if s.net_in_flight { "Scanning…" } else { "Snapshot" }, prim, Msg.ScanNetwork)
+    }
+
+    // Inline Isolate / Terminate Process Confirmation Panel
+    if s.pending_proc_action is Option.Some(act) {
+        if !act.from_audit {
+            draw_proc_action_confirm(act, mut v, "nw_pconf")
+        }
     }
 
     // Compact `firewallStrip` Card (expands Firewall Settings drawer on demand — 1-to-1 `NetworkView.firewallStrip`)
@@ -375,10 +402,62 @@ pub fn draw_network(s: AppState, mut v: ui.View<Msg>) {
                             v.text("nwn_${i}", "${c.command} (PID ${c.pid}) · ${c.proto}", name_st)
                             v.text("nwe_${i}", c.endpoint, mono)
                         }
-                        if !c.signal.is_empty() {
+                        if c.is_stopped {
+                            draw_pill_dot(mut v, "nwis_${i}", "Isolated (Paused)", C_ORANGE)
+                        } else if !c.signal.is_empty() {
                             draw_pill_dot(mut v, "nws_${i}", c.signal, risk_color(c.risk))
                         }
-                        draw_icon_btn(mut v, "nwk_${i}", "xmark.circle", C_SECONDARY, Msg.KillProcess { pid: c.pid.clone() })
+                        let is_susp = core.risk_rank(c.risk) >= 1
+                        if c.is_stopped {
+                            v.button_styled("nwrs_${i}", "Resume", ghost, Msg.ResumeProcess { pid: c.pid.clone(), name: c.command.clone(), from_audit: false })
+                            v.button_styled("nwtm_${i}", "Terminate", danger, Msg.RequestProcAction {
+                                pid: c.pid.clone(),
+                                name: c.command.clone(),
+                                endpoint: c.endpoint.clone(),
+                                remote_ip: c.remote_ip.clone(),
+                                signal: c.signal.clone(),
+                                is_terminate: true,
+                                from_audit: false,
+                            })
+                        } else if is_susp {
+                            v.button_styled("nwiso_${i}", "Isolate", ghost, Msg.RequestProcAction {
+                                pid: c.pid.clone(),
+                                name: c.command.clone(),
+                                endpoint: c.endpoint.clone(),
+                                remote_ip: c.remote_ip.clone(),
+                                signal: c.signal.clone(),
+                                is_terminate: false,
+                                from_audit: false,
+                            })
+                            v.button_styled("nwtm_${i}", "Terminate", danger, Msg.RequestProcAction {
+                                pid: c.pid.clone(),
+                                name: c.command.clone(),
+                                endpoint: c.endpoint.clone(),
+                                remote_ip: c.remote_ip.clone(),
+                                signal: c.signal.clone(),
+                                is_terminate: true,
+                                from_audit: false,
+                            })
+                        } else {
+                            draw_icon_btn(mut v, "nwisi_${i}", "pause.circle", C_SECONDARY, Msg.RequestProcAction {
+                                pid: c.pid.clone(),
+                                name: c.command.clone(),
+                                endpoint: c.endpoint.clone(),
+                                remote_ip: c.remote_ip.clone(),
+                                signal: c.signal.clone(),
+                                is_terminate: false,
+                                from_audit: false,
+                            })
+                            draw_icon_btn(mut v, "nwk_${i}", "xmark.circle", C_SECONDARY, Msg.RequestProcAction {
+                                pid: c.pid.clone(),
+                                name: c.command.clone(),
+                                endpoint: c.endpoint.clone(),
+                                remote_ip: c.remote_ip.clone(),
+                                signal: c.signal.clone(),
+                                is_terminate: true,
+                                from_audit: false,
+                            })
+                        }
                     }
                 }
                 i = i + 1
@@ -432,6 +511,53 @@ pub fn draw_audit(s: AppState, mut v: ui.View<Msg>) {
             v.button_styled("au_cp", "Copy Report", ghost, Msg.CopyBugReport)
         }
         v.button_styled("au_run", if s.audit_scanning { "Auditing…" } else { "Run audit" }, prim, Msg.ScanAudit)
+    }
+
+    // Inline Confirmations for Security Audit Actions (Process Isolate/Terminate, Persistence Isolate, Flagged Extension Remove)
+    let danger = v.style(style_btn_danger())
+    if s.pending_proc_action is Option.Some(act) {
+        if act.from_audit {
+            draw_proc_action_confirm(act, mut v, "au_pconf")
+        }
+    }
+    if s.pending_audit_persist_idx is Option.Some(pidx) {
+        if pidx < s.audit_findings.len() {
+            let pf = s.audit_findings[pidx]
+            let warn_st = v.style(style_callout(C_ORANGE))
+            let wt = v.style(style_text(14.5, C_TEXT, ui.FACE_SEMIBOLD))
+            let body = v.style(style_text(12.5, C_TEXT))
+            let mono_p = v.style(style_text(11.5, C_TERTIARY, ui.FACE_MONO))
+            v.col("au_per_conf", ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: warn_st }) { mut v =>
+                v.text("aupc_t", "Isolate launch item ${pf.title}?", wt)
+                v.text("aupc_p", core.tilde_path(pf.path, s.home), mono_p)
+                v.text("aupc_m", "Unloads this LaunchAgent/LaunchDaemon via launchctl bootout and moves its .plist reversibly to Trash so it cannot restart.", body)
+                v.row("aupc_btns", ui.Box { w: ui.Sizing.Fill, gap: 8.0 }) { mut v =>
+                    v.spacer("aupc_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                    v.button_styled("aupc_no", "Cancel", ghost, Msg.CancelAuditIsolatePersist)
+                    v.button_styled("aupc_yes", "Unload & Move to Trash", danger, Msg.ConfirmAuditIsolatePersist)
+                }
+            }
+        }
+    }
+    if s.pending_audit_ext_idx is Option.Some(eidx) {
+        if eidx < s.audit_findings.len() {
+            let ef = s.audit_findings[eidx]
+            let warn_st = v.style(style_callout(C_RED))
+            let wt = v.style(style_text(14.5, C_TEXT, ui.FACE_SEMIBOLD))
+            let body = v.style(style_text(12.5, C_TEXT))
+            let mono_p = v.style(style_text(11.5, C_TERTIARY, ui.FACE_MONO))
+            v.col("au_ext_conf", ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: warn_st }) { mut v =>
+                v.text("auec_t", "Remove ${ef.title}?", wt)
+                v.text("auec_p", core.tilde_path(ef.ext_remove_path, s.home), mono_p)
+                v.text("auec_m", "Moves the flagged extension and its local settings reversibly to Trash, or open ${ef.ext_browser} to remove it in the browser.", body)
+                v.row("auec_btns", ui.Box { w: ui.Sizing.Fill, gap: 8.0 }) { mut v =>
+                    v.button_styled("auec_br", "Open in ${ef.ext_browser}", ghost, Msg.OpenExtensionInBrowser { browser: ef.ext_browser.clone(), ext_id: ef.ext_id.clone() })
+                    v.spacer("auec_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+                    v.button_styled("auec_no", "Cancel", ghost, Msg.CancelAuditRemoveExt)
+                    v.button_styled("auec_yes", "Move Extension to Trash", danger, Msg.ConfirmAuditRemoveExt)
+                }
+            }
+        }
     }
 
     if s.audit_show_history && !s.audit_runs.is_empty() {
@@ -512,6 +638,39 @@ pub fn draw_audit(s: AppState, mut v: ui.View<Msg>) {
                         v.text("audet_${i}", f.detail, sub)
                     }
                     if f.is_new { v.text("aunw_${i}", "NEW", tag_new) }
+                    if !is_dis && core.risk_rank(f.severity) >= 2 {
+                        if f.kind == "Browser Extension" && !f.ext_browser.is_empty() {
+                            if f.ext_removable {
+                                v.button_styled("auerm_${i}", "Remove", danger, Msg.RequestAuditRemoveExt { idx: i })
+                            }
+                            v.button_styled("aueop_${i}", "Open in ${f.ext_browser}", ghost, Msg.OpenExtensionInBrowser { browser: f.ext_browser.clone(), ext_id: f.ext_id.clone() })
+                        } else if !f.pid.is_empty() {
+                            if f.is_stopped {
+                                v.button_styled("aurs_${i}", "Resume", ghost, Msg.ResumeProcess { pid: f.pid.clone(), name: f.title.clone(), from_audit: true })
+                            } else {
+                                v.button_styled("auiso_${i}", "Isolate", ghost, Msg.RequestProcAction {
+                                    pid: f.pid.clone(),
+                                    name: f.title.clone(),
+                                    endpoint: f.path.clone(),
+                                    remote_ip: "",
+                                    signal: f.detail.clone(),
+                                    is_terminate: false,
+                                    from_audit: true,
+                                })
+                            }
+                            v.button_styled("autm_${i}", "Terminate", danger, Msg.RequestProcAction {
+                                pid: f.pid.clone(),
+                                name: f.title.clone(),
+                                endpoint: f.path.clone(),
+                                remote_ip: "",
+                                signal: f.detail.clone(),
+                                is_terminate: true,
+                                from_audit: true,
+                            })
+                        } else if f.kind == "Persistence" && f.path.ends_with(".plist") {
+                            v.button_styled("aupi_${i}", "Isolate", danger, Msg.RequestAuditIsolatePersist { idx: i })
+                        }
+                    }
                     v.button_styled("audis_${i}", if is_dis { "Restore" } else { "Dismiss" }, ghost, Msg.ToggleAuditDismiss { idx: i })
                     if f.path.starts_with("/") {
                         draw_icon_btn(mut v, "aufd_${i}", "folder", C_SECONDARY, Msg.RevealInFinder { path: f.path.clone() })
@@ -613,6 +772,51 @@ pub fn draw_settings(s: AppState, mut v: ui.View<Msg>) {
                 let st_lbl = if ev.succeeded { "ok" } else { "failed" }
                 v.text("dgvr_${i}", "[${ev.kind}] ${ev.action} ${ev.target} — ${ev.detail} (${st_lbl})", mono)
                 i = i + 1
+            }
+        }
+    }
+}
+
+/// Shared inline confirmation banner for Isolating (`SIGSTOP` + optional `pf` IP block) or Terminating (`SIGTERM`/`SIGKILL`) a process.
+priv fn draw_proc_action_confirm(act: PendingProcAction, mut v: ui.View<Msg>, key: str) {
+    let accent = if act.is_terminate { C_RED } else { C_ORANGE }
+    let warn_st = v.style(style_callout(accent))
+    let wt = v.style(style_text(14.5, C_TEXT, ui.FACE_SEMIBOLD))
+    let body = v.style(style_text(12.5, C_TEXT))
+    let mono = v.style(style_text(11.5, C_TERTIARY, ui.FACE_MONO))
+    let ghost = v.style(style_btn_ghost())
+    let danger = v.style(style_btn_danger())
+    let prim = v.style(style_btn_primary())
+
+    v.col(key, ui.Box { w: ui.Sizing.Fill, gap: 8.0, style: warn_st }) { mut v =>
+        let title = if act.is_terminate {
+            "Terminate ${act.name} (PID ${act.pid})?"
+        } else {
+            "Isolate ${act.name} (PID ${act.pid})?"
+        }
+        v.text("${key}_t", title, wt)
+        if !act.endpoint.is_empty() {
+            v.text("${key}_ep", act.endpoint, mono)
+        }
+        let desc = if act.is_terminate {
+            "Ends this process immediately. Use Force Kill (SIGKILL) if it ignores SIGTERM. Action is recorded in local SQLite history."
+        } else if !act.remote_ip.is_empty() {
+            "Freezes execution via SIGSTOP so it cannot run or exfiltrate data (reversible via Resume). You can also block remote IP ${act.remote_ip} in pf."
+        } else {
+            "Freezes execution via SIGSTOP so the process cannot run, spawn children, or send data while you inspect it. Reversible via Resume."
+        }
+        v.text("${key}_m", desc, body)
+        v.row("${key}_btns", ui.Box { w: ui.Sizing.Fill, gap: 8.0 }) { mut v =>
+            v.spacer("${key}_sp", ui.Sizing.Fill, ui.Sizing.Fixed { pt: 1.0 })
+            v.button_styled("${key}_no", "Cancel", ghost, Msg.CancelProcAction)
+            if act.is_terminate {
+                v.button_styled("${key}_term", "Terminate (SIGTERM)", danger, Msg.ConfirmTerminateProc { force: false })
+                v.button_styled("${key}_kill", "Force Kill (SIGKILL)", danger, Msg.ConfirmTerminateProc { force: true })
+            } else {
+                v.button_styled("${key}_frz", "Freeze Process (SIGSTOP)", prim, Msg.ConfirmIsolateProc { block_ip: false })
+                if !act.remote_ip.is_empty() {
+                    v.button_styled("${key}_fip", "Freeze + Block ${act.remote_ip}", danger, Msg.ConfirmIsolateProc { block_ip: true })
+                }
             }
         }
     }

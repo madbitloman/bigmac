@@ -311,3 +311,49 @@ test "spotlight UTC date parsing and app unused classification" {
     stale_app.last_used_s = now_s - 120 * 86400
     assert app_is_unused(stale_app, now_s, 90)
 }
+
+test "browser extension URLs, remote IP extraction, and process isolation/termination guardrails" {
+    assert browser_extensions_url("Opera", "abc123") == "opera://extensions/?id=abc123"
+    assert browser_extensions_url("Chrome", "xyz") == "chrome://extensions/?id=xyz"
+    assert browser_extensions_url("Firefox", "ext@id") == "about:addons"
+    assert browser_extensions_url("Safari", "foo").contains("Safari-Settings.extension")
+
+    assert extract_remote_ip("192.168.1.5:51234->203.0.113.45:443") == "203.0.113.45"
+    assert extract_remote_ip("[::1]:5000->[2606:4700::1]:443") == "2606:4700::1"
+    assert extract_remote_ip("127.0.0.1:5000->127.0.0.1:8080") == ""
+    assert extract_remote_ip("*:8080") == ""
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bigmac-blood-proc-")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let db = "${tmp.path()}/bigmac.sqlite"
+
+        // Refuses protected / self / invalid PIDs
+        let (ok1, _) = isolate_pid("1", "launchd", "", false, db, tmp.path(), "tester")
+        assert !ok1
+        let (ok2, _) = terminate_pid("999999", "BigMac", false, db, tmp.path(), "tester")
+        assert !ok2
+
+        // Live subprocess test: isolate (SIGSTOP) -> resume (SIGCONT) -> terminate (SIGTERM)
+        let sp = run_cmd("/bin/sh", ["-c", "/bin/sleep 30 >/dev/null 2>&1 & echo $!"], 3000u64)
+        assert sp.ok
+        let child_pid = sp.stdout.trim()
+        assert !child_pid.is_empty()
+
+        let (iso_ok, iso_msg) = isolate_pid(child_pid, "sleep", "", false, db, tmp.path(), "tester")
+        assert iso_ok
+        assert iso_msg.contains("SIGSTOP")
+
+        let (res_ok, res_msg) = resume_pid(child_pid, "sleep", db, tmp.path(), "tester")
+        assert res_ok
+        assert res_msg.contains("SIGCONT")
+
+        let (term_ok, term_msg) = terminate_pid(child_pid, "sleep", false, db, tmp.path(), "tester")
+        assert term_ok
+        assert term_msg.contains("SIGTERM")
+
+        // Verify all 3 process actions logged to SQLite block_events
+        let evs = recent_block_events(db, 10)
+        assert evs.len() >= 3
+    }
+}

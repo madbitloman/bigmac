@@ -36,6 +36,7 @@ pub enum Msg {
     ReplayPurgeSweep,
     DismissPurgeSweep,
     OpenBrowser { browser: str },
+    OpenExtensionInBrowser { browser: str, ext_id: str },
     RevealInFinder { path: str },
     OpenFile { path: str },
     // Smart Clean
@@ -100,6 +101,11 @@ pub enum Msg {
     SetNetQuery { q: str },
     ToggleNetFlagged,
     KillProcess { pid: str },
+    RequestProcAction { pid: str, name: str, endpoint: str, remote_ip: str, signal: str, is_terminate: bool, from_audit: bool },
+    CancelProcAction,
+    ConfirmIsolateProc { block_ip: bool },
+    ConfirmTerminateProc { force: bool },
+    ResumeProcess { pid: str, name: str, from_audit: bool },
     // Security Audit
     ScanAudit,
     SetAuditFacet { f: u8 },
@@ -108,6 +114,12 @@ pub enum Msg {
     ClearAuditFilters,
     ToggleAuditDismiss { idx: u64 },
     ToggleAuditHistory,
+    RequestAuditIsolatePersist { idx: u64 },
+    CancelAuditIsolatePersist,
+    ConfirmAuditIsolatePersist,
+    RequestAuditRemoveExt { idx: u64 },
+    CancelAuditRemoveExt,
+    ConfirmAuditRemoveExt,
     // Settings & Diagnostics
     RefreshDiagnostics,
     CopyBugReport,
@@ -136,6 +148,21 @@ pub enum Job {
     ExecBlockIP { ip: str, db_path: str, home: str, user: str },
     ExecUnblockIP { ip: str, db_path: str, home: str, user: str },
     ExecKillPID { pid: str, db_path: str, home: str, user: str },
+    ExecIsolatePID { pid: str, name: str, remote_ip: str, block_ip: bool, refresh_audit: bool, home: str, db_path: str, user: str },
+    ExecResumePID { pid: str, name: str, refresh_audit: bool, home: str, db_path: str, user: str },
+    ExecTerminatePID { pid: str, name: str, force: bool, refresh_audit: bool, home: str, db_path: str, user: str },
+    ExecIsolatePersist { path: str, home: str, db_path: str, user: str },
+    ExecRemoveAuditExt { ext_id: str, browser: str, remove_path: str, name: str, home: str, db_path: str, user: str },
+}
+
+pub struct PendingProcAction {
+    pid: str,
+    name: str,
+    endpoint: str,
+    remote_ip: str,
+    signal: str,
+    is_terminate: bool,
+    from_audit: bool,
 }
 
 pub enum JobResult {
@@ -169,6 +196,21 @@ pub enum JobResult {
     ExecRemoveExtDone { outcome: core.RemoveExtOutcome, extensions: Vec<core.ExtensionEntry> },
     FirewallActionDone { posture: core.FirewallPosture, banner: str, is_error: bool, clear_ip: bool },
     KillDone { sockets: Vec<core.ConnectionEntry>, banner: str, is_error: bool },
+    ProcActionDone {
+        sockets: Vec<core.ConnectionEntry>,
+        posture: core.FirewallPosture,
+        findings: Option<Vec<core.AuditFinding>>,
+        banner: str,
+        is_error: bool,
+        purge_summary: str,
+    },
+    AuditRemediateDone {
+        findings: Vec<core.AuditFinding>,
+        extensions: Option<Vec<core.ExtensionEntry>>,
+        banner: str,
+        is_error: bool,
+        purge_summary: str,
+    },
 }
 
 pub struct AppState {
@@ -238,6 +280,7 @@ pub struct AppState {
     net_scope: u8,
     net_query: str,
     net_only_flagged: bool,
+    pending_proc_action: Option<PendingProcAction>,
     // Audit
     audit_findings: Vec<core.AuditFinding>,
     audit_dismissed: Set<str>,
@@ -247,6 +290,8 @@ pub struct AppState {
     audit_query: str,
     audit_only_suspicious: bool,
     audit_show_history: bool,
+    pending_audit_persist_idx: Option<u64>,
+    pending_audit_ext_idx: Option<u64>,
     // Diagnostics
     db_stats: core.StoreStats,
     recent_errors: Vec<core.ErrorLogRow>,
@@ -380,6 +425,7 @@ priv fn initial_state() -> AppState needs { std.sys.Env, std.sys.Clock } {
         net_scope: 0u8,
         net_query: "",
         net_only_flagged: false,
+        pending_proc_action: Option.None,
         audit_findings: [],
         audit_dismissed: Set.new(),
         audit_runs: [],
@@ -388,6 +434,8 @@ priv fn initial_state() -> AppState needs { std.sys.Env, std.sys.Clock } {
         audit_query: "",
         audit_only_suspicious: true,
         audit_show_history: false,
+        pending_audit_persist_idx: Option.None,
+        pending_audit_ext_idx: Option.None,
         db_stats: core.StoreStats {
             path: db,
             size_bytes: 0u64,
@@ -642,6 +690,114 @@ priv fn run_worker_job(move job: Job) -> JobResult needs { std.sys.Fs, std.sys.P
                 JobResult.KillDone { sockets: socks, banner: "Sent SIGTERM to PID ${pid}.", is_error: false }
             }
         }
+        Job.ExecIsolatePID { pid, name, remote_ip, block_ip, refresh_audit, home, db_path, user } => {
+            let (ok, msg) = core.isolate_pid(pid, name, remote_ip, block_ip, db_path, home, user)
+            let socks = core.scan_network_sockets()
+            let posture = core.read_firewall_posture(db_path)
+            let findings: Option<Vec<core.AuditFinding>> = if refresh_audit {
+                Option.Some(core.run_security_audit(home, db_path))
+            } else {
+                Option.None
+            }
+            JobResult.ProcActionDone {
+                sockets: socks,
+                posture: posture,
+                findings: findings,
+                banner: msg,
+                is_error: !ok,
+                purge_summary: "",
+            }
+        }
+        Job.ExecResumePID { pid, name, refresh_audit, home, db_path, user } => {
+            let (ok, msg) = core.resume_pid(pid, name, db_path, home, user)
+            let socks = core.scan_network_sockets()
+            let posture = core.read_firewall_posture(db_path)
+            let findings: Option<Vec<core.AuditFinding>> = if refresh_audit {
+                Option.Some(core.run_security_audit(home, db_path))
+            } else {
+                Option.None
+            }
+            JobResult.ProcActionDone {
+                sockets: socks,
+                posture: posture,
+                findings: findings,
+                banner: msg,
+                is_error: !ok,
+                purge_summary: "",
+            }
+        }
+        Job.ExecTerminatePID { pid, name, force, refresh_audit, home, db_path, user } => {
+            let (ok, msg) = core.terminate_pid(pid, name, force, db_path, home, user)
+            let socks = core.scan_network_sockets()
+            let posture = core.read_firewall_posture(db_path)
+            let findings: Option<Vec<core.AuditFinding>> = if refresh_audit {
+                Option.Some(core.run_security_audit(home, db_path))
+            } else {
+                Option.None
+            }
+            JobResult.ProcActionDone {
+                sockets: socks,
+                posture: posture,
+                findings: findings,
+                banner: if ok { "" } else { msg.clone() },
+                is_error: !ok,
+                purge_summary: if ok { msg } else { "" },
+            }
+        }
+        Job.ExecIsolatePersist { path, home, db_path, user } => {
+            let (ok, msg) = core.isolate_persistence_item(path, home, db_path, user)
+            let findings = core.run_security_audit(home, db_path)
+            JobResult.AuditRemediateDone {
+                findings: findings,
+                extensions: Option.None,
+                banner: if ok { "" } else { msg.clone() },
+                is_error: !ok,
+                purge_summary: if ok { msg } else { "" },
+            }
+        }
+        Job.ExecRemoveAuditExt { ext_id, browser, remove_path, name, home, db_path, user } => {
+            let synthetic = core.ExtensionEntry {
+                id: "browser:${browser}:Default:${ext_id}",
+                ext_id: ext_id.clone(),
+                browser: browser.clone(),
+                profile: "Default",
+                name: name.clone(),
+                version: "",
+                manifest_version: 3,
+                enabled: true,
+                source: "",
+                path: remove_path.clone(),
+                remove_path: remove_path.clone(),
+                removable: !remove_path.is_empty() && browser != "Safari",
+                permissions: [],
+                hosts: [],
+                issues: [],
+                drift: [],
+                risk: core.RiskLevel.Medium,
+                content_hash: "",
+                reviewed: false,
+            }
+            let outcome = core.remove_browser_extension(synthetic, home, db_path, user)
+            let exts = core.scan_browser_extensions(home, db_path, false)
+            let findings = core.run_security_audit(home, db_path)
+            let ok = outcome.error.is_empty()
+            let ps = if ok {
+                if !outcome.note.is_empty() {
+                    "Moved ${name} (${outcome.removed_count} item(s)) to Trash. ${outcome.note}"
+                } else {
+                    "Moved ${name} (${outcome.removed_count} item(s)) to Trash."
+                }
+            } else {
+                ""
+            }
+            JobResult.AuditRemediateDone {
+                findings: findings,
+                extensions: Option.Some(exts),
+                banner: if ok { "" } else { outcome.error },
+                is_error: !ok,
+                purge_summary: ps,
+            }
+        }
     }
 }
 
@@ -833,6 +989,38 @@ priv fn apply_result(mut s: AppState, fast_tx: std.sync.Sink<Job>, move res: Job
             s.banner_is_error = is_error
             dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
         }
+        JobResult.ProcActionDone { sockets, posture, findings, banner, is_error, purge_summary } => {
+            s.sockets = move sockets
+            s.posture = move posture
+            if findings is Option.Some(fl) {
+                s.audit_findings = move fl
+                s.audit_scanned = true
+            }
+            s.banner = move banner
+            s.banner_is_error = is_error
+            if !purge_summary.is_empty() {
+                s.purge_summary = move purge_summary
+                s.purge_frame = 0u64
+                s.purge_playing = true
+            }
+            dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+        }
+        JobResult.AuditRemediateDone { findings, extensions, banner, is_error, purge_summary } => {
+            s.audit_findings = move findings
+            s.audit_scanned = true
+            if extensions is Option.Some(ex) {
+                s.extensions = move ex
+                s.ext_scanned = true
+            }
+            s.banner = move banner
+            s.banner_is_error = is_error
+            if !purge_summary.is_empty() {
+                s.purge_summary = move purge_summary
+                s.purge_frame = 0u64
+                s.purge_playing = true
+            }
+            dispatch_fast(mut s, fast_tx, Job.RefreshDiagnostics { home: s.home.clone(), db_path: s.db_path.clone() })
+        }
     }
 }
 
@@ -891,6 +1079,9 @@ priv fn on_msg(
             s.confirming_dup = false
             s.pending_uninstall_idx = Option.None
             s.pending_remove_ext_idx = Option.None
+            s.pending_proc_action = Option.None
+            s.pending_audit_persist_idx = Option.None
+            s.pending_audit_ext_idx = Option.None
         }
         Msg.ScanAll => {
             // Fast sub-second scans go to `fast_tx` so Extensions, Network & Security finish immediately!
@@ -922,6 +1113,10 @@ priv fn on_msg(
         Msg.OpenFDASettings => { core.open_full_disk_access_settings() }
         Msg.OpenSafariExtensions => { core.open_safari_extensions_settings() }
         Msg.OpenBrowser { browser } => { core.open_browser_app(browser) }
+        Msg.OpenExtensionInBrowser { browser, ext_id } => {
+            s.banner = core.open_browser_extension_page(browser, ext_id)
+            s.banner_is_error = false
+        }
         Msg.RevealInFinder { path } => { core.reveal_in_finder(path) }
         Msg.OpenFile { path } => { core.open_file_default(path) }
 
@@ -1224,6 +1419,67 @@ priv fn on_msg(
         Msg.KillProcess { pid } => {
             dispatch_heavy(mut s, heavy_tx, Job.ExecKillPID { pid: move pid, db_path: s.db_path.clone(), home: s.home.clone(), user: s.user.clone() })
         }
+        Msg.RequestProcAction { pid, name, endpoint, remote_ip, signal, is_terminate, from_audit } => {
+            s.pending_audit_persist_idx = Option.None
+            s.pending_audit_ext_idx = Option.None
+            s.pending_proc_action = Option.Some(PendingProcAction {
+                pid: pid,
+                name: name,
+                endpoint: endpoint,
+                remote_ip: remote_ip,
+                signal: signal,
+                is_terminate: is_terminate,
+                from_audit: from_audit,
+            })
+        }
+        Msg.CancelProcAction => { s.pending_proc_action = Option.None }
+        Msg.ConfirmIsolateProc { block_ip } => {
+            if s.pending_proc_action is Option.Some(act) {
+                let target = act.clone()
+                s.pending_proc_action = Option.None
+                s.banner = "Isolating ${target.name} (PID ${target.pid})…"
+                s.banner_is_error = false
+                dispatch_heavy(mut s, heavy_tx, Job.ExecIsolatePID {
+                    pid: target.pid,
+                    name: target.name,
+                    remote_ip: target.remote_ip,
+                    block_ip: block_ip,
+                    refresh_audit: target.from_audit,
+                    home: s.home.clone(),
+                    db_path: s.db_path.clone(),
+                    user: s.user.clone(),
+                })
+            }
+        }
+        Msg.ConfirmTerminateProc { force } => {
+            if s.pending_proc_action is Option.Some(act) {
+                let target = act.clone()
+                s.pending_proc_action = Option.None
+                s.banner = "Terminating ${target.name} (PID ${target.pid})…"
+                s.banner_is_error = false
+                dispatch_heavy(mut s, heavy_tx, Job.ExecTerminatePID {
+                    pid: target.pid,
+                    name: target.name,
+                    force: force,
+                    refresh_audit: target.from_audit,
+                    home: s.home.clone(),
+                    db_path: s.db_path.clone(),
+                    user: s.user.clone(),
+                })
+            }
+        }
+        Msg.ResumeProcess { pid, name, from_audit } => {
+            s.banner = "Resuming ${name} (PID ${pid})…"
+            s.banner_is_error = false
+            dispatch_heavy(mut s, heavy_tx, Job.ExecResumePID {
+                pid: pid,
+                name: name,
+                refresh_audit: from_audit,
+                home: s.home.clone(),
+                db_path: s.db_path.clone(),
+                user: s.user.clone(),
+            })
+        }
 
         // Security Audit
         Msg.ScanAudit => {
@@ -1250,6 +1506,57 @@ priv fn on_msg(
             }
         }
         Msg.ToggleAuditHistory => { s.audit_show_history = !s.audit_show_history }
+        Msg.RequestAuditIsolatePersist { idx } => {
+            if idx < s.audit_findings.len() {
+                s.pending_proc_action = Option.None
+                s.pending_audit_ext_idx = Option.None
+                s.pending_audit_persist_idx = Option.Some(idx)
+            }
+        }
+        Msg.CancelAuditIsolatePersist => { s.pending_audit_persist_idx = Option.None }
+        Msg.ConfirmAuditIsolatePersist => {
+            if s.pending_audit_persist_idx is Option.Some(idx) {
+                if idx < s.audit_findings.len() {
+                    let f = s.audit_findings[idx].clone()
+                    s.pending_audit_persist_idx = Option.None
+                    s.banner = "Isolating launch item ${f.title}…"
+                    s.banner_is_error = false
+                    dispatch_heavy(mut s, heavy_tx, Job.ExecIsolatePersist {
+                        path: f.path,
+                        home: s.home.clone(),
+                        db_path: s.db_path.clone(),
+                        user: s.user.clone(),
+                    })
+                }
+            }
+        }
+        Msg.RequestAuditRemoveExt { idx } => {
+            if idx < s.audit_findings.len() {
+                s.pending_proc_action = Option.None
+                s.pending_audit_persist_idx = Option.None
+                s.pending_audit_ext_idx = Option.Some(idx)
+            }
+        }
+        Msg.CancelAuditRemoveExt => { s.pending_audit_ext_idx = Option.None }
+        Msg.ConfirmAuditRemoveExt => {
+            if s.pending_audit_ext_idx is Option.Some(idx) {
+                if idx < s.audit_findings.len() {
+                    let f = s.audit_findings[idx].clone()
+                    s.pending_audit_ext_idx = Option.None
+                    s.banner = "Removing ${f.title}…"
+                    s.banner_is_error = false
+                    dispatch_heavy(mut s, heavy_tx, Job.ExecRemoveAuditExt {
+                        ext_id: f.ext_id,
+                        browser: f.ext_browser,
+                        remove_path: f.ext_remove_path,
+                        name: f.title,
+                        home: s.home.clone(),
+                        db_path: s.db_path.clone(),
+                        user: s.user.clone(),
+                    })
+                }
+            }
+        }
 
         // Diagnostics & Settings
         Msg.RefreshDiagnostics => {

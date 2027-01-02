@@ -74,5 +74,74 @@ test "all 9 panes render cleanly in headless View across idle, scanning, and con
         let v_purge = ui.View.new<Msg>(2048u64, 1180.0, 780.0)
         draw_app(s, mut v_purge)
         assert v_purge.node_count() > 35
+
+        // 5. Suspicious Network socket with Isolate + Terminate confirmation renders cleanly
+        s.net_scanned = true
+        s.sockets = [core.ConnectionEntry {
+            pid: "4242",
+            command: "suspicious_agent",
+            proto: "TCP",
+            endpoint: "192.168.1.5:51234->203.0.113.45:4444",
+            remote_ip: "203.0.113.45",
+            is_listening: false,
+            is_stopped: false,
+            risk: core.RiskLevel.High,
+            signal: "Unusual/C2-associated port",
+        }]
+        s.pending_proc_action = Option.Some(PendingProcAction {
+            pid: "4242",
+            name: "suspicious_agent",
+            endpoint: "192.168.1.5:51234->203.0.113.45:4444",
+            remote_ip: "203.0.113.45",
+            signal: "Unusual/C2-associated port",
+            is_terminate: false,
+            from_audit: false,
+        })
+        s.pane = Pane.Network
+        let v_net = ui.View.new<Msg>(2048u64, 1180.0, 780.0)
+        draw_app(s, mut v_net)
+        assert v_net.node_count() > 40
+
+        // 6. Security Audit flagged Extension + Persistence + Suspicious Process render cleanly
+        s.audit_scanned = true
+        s.audit_findings = [
+            core.AuditFinding {
+                id: "browser:Opera:Default:abc",
+                kind: "Browser Extension",
+                title: "Opera AI (Opera)",
+                detail: "Can read and modify data on all websites",
+                severity: core.RiskLevel.Medium,
+                path: "/Users/tester/Library/Application Support/com.operasoftware.Opera/Default/Extensions/abc/1.0",
+                pid: "",
+                is_stopped: false,
+                ext_browser: "Opera",
+                ext_id: "abc",
+                ext_removable: true,
+                ext_remove_path: "/Users/tester/Library/Application Support/com.operasoftware.Opera/Default/Extensions/abc",
+                is_new: false,
+                content_hash: "h1",
+            },
+            core.AuditFinding {
+                id: "proc:4242:/tmp/bad",
+                kind: "Suspicious Process",
+                title: "bad (PID 4242)",
+                detail: "Running binary from world-writable path /tmp/bad",
+                severity: core.RiskLevel.High,
+                path: "/tmp/bad",
+                pid: "4242",
+                is_stopped: false,
+                ext_browser: "",
+                ext_id: "",
+                ext_removable: false,
+                ext_remove_path: "",
+                is_new: true,
+                content_hash: "h2",
+            },
+        ]
+        s.pending_audit_ext_idx = Option.Some(0u64)
+        s.pane = Pane.Audit
+        let v_aud = ui.View.new<Msg>(2048u64, 1180.0, 780.0)
+        draw_app(s, mut v_aud)
+        assert v_aud.node_count() > 45
     }
 }
